@@ -244,6 +244,11 @@ SILENCE_STATUSES: Final[frozenset[ApplicationStatus]] = frozenset(
     {ApplicationStatus.APPLIED, ApplicationStatus.ASSESSMENT, ApplicationStatus.INTERVIEWING}
 )
 
+# Confidence below which an automatic classification waits for a human verdict. Settings.
+# review_threshold overrides it; this constant is the single default every layer shares so the
+# status engine, the API and the frontend cannot drift apart.
+DEFAULT_REVIEW_THRESHOLD: Final[float] = 0.7
+
 # ---------------------------------------------------------------------------- row models
 
 
@@ -556,6 +561,7 @@ class SourceState(_Row):
 
 __all__ = [
     "CATEGORY_DEFAULT_EVENT",
+    "DEFAULT_REVIEW_THRESHOLD",
     "EVENT_STATUS",
     "NON_PROCESS_CATEGORIES",
     "SILENCE_STATUSES",

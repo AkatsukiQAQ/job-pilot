@@ -831,6 +831,8 @@ class EventRepo:
     ) -> ApplicationEvent:
         """User edit of one event's type / time / summary. Audited.
 
+        Editing is itself a verdict, so the row becomes user_confirmed: otherwise an edited
+        low-confidence event would stay pending forever and keep its status frozen.
         An unknown id raises KeyError; a collision with another event on the UNIQUE key
         propagates as sqlite3.IntegrityError.
         """
@@ -841,8 +843,8 @@ class EventRepo:
             if before is None:
                 raise KeyError(event_id)
             row = self.conn.execute(
-                "UPDATE application_event SET event_type = ?, occurred_at = ?, summary = ?"
-                " WHERE event_id = ? RETURNING *",
+                "UPDATE application_event SET event_type = ?, occurred_at = ?, summary = ?,"
+                " user_confirmed = 1 WHERE event_id = ? RETURNING *",
                 (event_type.value, to_iso(occurred_at), summary, event_id),
             ).fetchone()
             assert row is not None
@@ -850,6 +852,38 @@ class EventRepo:
                 self.conn,
                 actor=actor,
                 action="application_event.update",
+                table_name="application_event",
+                row_id=event_id,
+                before=before,
+                after=row,
+                source=source,
+            )
+        return ApplicationEvent.from_row(row)
+
+    def confirm(
+        self, event_id: int, *, actor: Actor = "user", source: str = "web"
+    ) -> ApplicationEvent:
+        """Accept an automatic event as correct, releasing it to the status engine. Audited.
+
+        A no-op on an already confirmed event: no UPDATE, no audit row.
+        """
+        with transaction(self.conn):
+            before = self.conn.execute(
+                "SELECT * FROM application_event WHERE event_id = ?", (event_id,)
+            ).fetchone()
+            if before is None:
+                raise KeyError(event_id)
+            if before["user_confirmed"]:
+                return ApplicationEvent.from_row(before)
+            row = self.conn.execute(
+                "UPDATE application_event SET user_confirmed = 1 WHERE event_id = ? RETURNING *",
+                (event_id,),
+            ).fetchone()
+            assert row is not None
+            write_audit(
+                self.conn,
+                actor=actor,
+                action="application_event.confirm",
                 table_name="application_event",
                 row_id=event_id,
                 before=before,
@@ -1314,6 +1348,27 @@ class ClassificationRepo:
                 (application_id, event_id, msg_id),
             )
 
+    def set_verdict(
+        self,
+        msg_id: int,
+        verdict: str,
+        *,
+        application_id: int | None = None,
+        event_id: int | None = None,
+        clear_review: bool = True,
+    ) -> None:
+        """Record the human decision on a review item.
+
+        A targeted UPDATE rather than an upsert: an upsert would rewrite classified_at and every
+        classifier-owned column, losing what the rules actually decided.
+        """
+        with transaction(self.conn):
+            self.conn.execute(
+                "UPDATE email_classification SET user_verdict = ?, needs_review = ?,"
+                " application_id = ?, event_id = ? WHERE msg_id = ?",
+                (verdict, 0 if clear_review else 1, application_id, event_id, msg_id),
+            )
+
 
 # ---------------------------------------------------------------------------- rules
 
@@ -1603,7 +1658,13 @@ class SourceStateRepo:
             self._audit_transition(before, row, source_tag="sync")
         return SourceState.from_row(row)
 
-    def mark_disabled(self, source: str, *, transport: str = "google-readonly-http") -> SourceState:
+    def mark_disabled(
+        self,
+        source: str,
+        *,
+        transport: str = "google-readonly-http",
+        source_tag: str = "cli",
+    ) -> SourceState:
         with transaction(self.conn):
             before = self.conn.execute(
                 "SELECT * FROM source_state WHERE source = ?", (source,)
@@ -1615,7 +1676,35 @@ class SourceStateRepo:
                 (source, transport, utc_now_iso()),
             ).fetchone()
             assert row is not None
-            self._audit_transition(before, row, source_tag="cli")
+            self._audit_transition(before, row, source_tag=source_tag)
+        return SourceState.from_row(row)
+
+    def mark_enabled(
+        self,
+        source: str,
+        *,
+        transport: str = "google-readonly-http",
+        source_tag: str = "cli",
+    ) -> SourceState:
+        """Undo mark_disabled without claiming a sync happened.
+
+        Deliberately not mark_success: that would stamp last_success_at with "now" and show a
+        sync time in the UI that never occurred. The source returns to healthy with its previous
+        cursor and timestamps untouched, and the next real sync updates them.
+        """
+        with transaction(self.conn):
+            before = self.conn.execute(
+                "SELECT * FROM source_state WHERE source = ?", (source,)
+            ).fetchone()
+            row = self.conn.execute(
+                "INSERT INTO source_state(source, transport, status, updated_at) VALUES (?, ?, 'healthy', ?)"
+                " ON CONFLICT(source) DO UPDATE SET status = 'healthy', failure_streak = 0,"
+                " next_retry_at = NULL, last_error = NULL, updated_at = excluded.updated_at"
+                " RETURNING *",
+                (source, transport, utc_now_iso()),
+            ).fetchone()
+            assert row is not None
+            self._audit_transition(before, row, source_tag=source_tag)
         return SourceState.from_row(row)
 
 

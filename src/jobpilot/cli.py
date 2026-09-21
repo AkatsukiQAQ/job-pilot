@@ -9,10 +9,11 @@ from __future__ import annotations
 import json
 import os
 import platform
+import re
 import sqlite3
 import sys
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import UTC, date, datetime
 from typing import Annotated, Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -21,6 +22,7 @@ from rich.console import Console
 from rich.table import Table
 
 from jobpilot import get_version
+from jobpilot.classify import rules
 from jobpilot.connectors.gmail import auth as gmail_auth
 from jobpilot.connectors.gmail import readonly_http as gmail_http
 from jobpilot.connectors.gmail import sync as gmail_api
@@ -33,6 +35,7 @@ from jobpilot.secrets import (
     SecretStore,
     build_secret_store,
 )
+from jobpilot.services import gmail_sync
 from jobpilot.settings import Settings
 from jobpilot.store.db import (
     connect,
@@ -42,7 +45,14 @@ from jobpilot.store.db import (
     run_migrations,
     transaction,
 )
-from jobpilot.store.repo import CampaignRepo, EmailAccountRepo, SourceStateRepo
+from jobpilot.store.repo import (
+    CampaignRepo,
+    CompanyRepo,
+    EmailAccountRepo,
+    EmailRepo,
+    SourceStateRepo,
+)
+from jobpilot.textutil import nfkc
 
 console = Console(highlight=False)
 err = Console(stderr=True, highlight=False)
@@ -91,9 +101,11 @@ auth_app = typer.Typer(
 secrets_app = typer.Typer(
     help="API keys and tokens in the OS-protected secret store.", no_args_is_help=True
 )
+company_app = typer.Typer(help="Companies seen in the tracker.", no_args_is_help=True)
 app.add_typer(campaign_app, name="campaign")
 app.add_typer(auth_app, name="auth")
 app.add_typer(secrets_app, name="secrets")
+app.add_typer(company_app, name="company")
 
 
 def _version_callback(value: bool) -> None:
@@ -337,35 +349,230 @@ def auth_google(
     except (gmail_auth.ScopeViolation, gmail_auth.AuthRequired) as e:
         raise _fail(f"token not stored: {e}") from e
 
-    token_ref = gmail_auth.get_token_ref(email)
-    info = json.loads(creds.to_json())
-    info["account"] = email
-    store = app_ctx.secrets()
     try:
-        store.set(gmail_auth.TOKEN_SLOT, json.dumps(info), qualifier=token_ref)
+        account = gmail_sync.register_account(
+            app_ctx.db(),
+            app_ctx.secrets(),
+            credentials=creds,
+            email=email,
+            label=account_label,
+        )
     except SecretError as e:
         raise _fail(f"cannot store the token: {e}") from e
-    conn = app_ctx.db()
-    try:
-        with transaction(conn):
-            accounts = EmailAccountRepo(conn)
-            existing = accounts.get_by_email(email)
-            if existing is None:
-                account = accounts.add(email, token_ref=token_ref, label=account_label)
-            elif not existing.enabled:
-                account = accounts.set_enabled(existing.account_id, True)
-            else:
-                account = existing
-            SourceStateRepo(conn).mark_success(
-                f"gmail:{account.account_id}", transport=gmail_http.TRANSPORT_NAME
-            )
-    except Exception:
-        store.delete(gmail_auth.TOKEN_SLOT, qualifier=token_ref)
-        raise
     console.print(
         f"authorized {email} as account #{account.account_id}; scopes: {_scope_short_names()}"
     )
-    console.print("next: `jobpilot sync --backfill-days 180` (Phase 1 slice 4)")
+    console.print(f"next: `jobpilot sync --backfill-days {s.backfill_days}`")
+
+
+def _accounts_to_sync(conn: sqlite3.Connection, address: str | None) -> list[Any]:
+    accounts = EmailAccountRepo(conn)
+    if address:
+        account = accounts.get_by_email(address)
+        if account is None:
+            raise _fail(f"no account {address.casefold()!r}")
+        if not account.enabled:
+            raise _fail(f"account {account.email} is disabled")
+        return [account]
+    return [a for a in accounts.list(enabled_only=True)]
+
+
+@app.command("sync")
+def sync_cmd(
+    ctx: typer.Context,
+    account: Annotated[
+        str | None, typer.Option("--account", help="Only this mailbox; default is all enabled.")
+    ] = None,
+    backfill_days: Annotated[
+        int | None,
+        typer.Option("--backfill-days", help="Days of history on the first run of a mailbox."),
+    ] = None,
+    reclassify: Annotated[
+        bool,
+        typer.Option(
+            "--reclassify",
+            help="Re-run the rules over mail already stored. Makes no Gmail request.",
+        ),
+    ] = False,
+) -> None:
+    """Fetch new mail and turn it into applications and events.
+
+    Nothing polls in the background (decision D36): this command, and the Sources page button,
+    are the only things that move a mailbox forward.
+    """
+    app_ctx = _ctx(ctx)
+    s = app_ctx.settings
+    s.ensure_dirs()
+    conn = app_ctx.db()
+    rs, campaign = gmail_sync.load_rule_set(conn, s)
+    if campaign is None:
+        raise _fail("no active campaign; run `jobpilot campaign add` first")
+
+    if reclassify:
+        target = _accounts_to_sync(conn, account)[0] if account else None
+        outcome = gmail_sync.reclassify_account(
+            conn, settings=s, rs=rs, campaign=campaign, account=target
+        )
+        _print_sync([outcome])
+        return
+
+    accounts = _accounts_to_sync(conn, account)
+    if not accounts:
+        raise _fail("no enabled mailboxes; run `jobpilot auth google`")
+    store = app_ctx.secrets()
+    outcomes: list[gmail_sync.SyncOutcome] = []
+    for item in accounts:
+        console.print(f"syncing {item.email} ...")
+        try:
+            service = gmail_sync.get_service(store, item)
+        except gmail_auth.AuthRequired as e:
+            outcomes.append(
+                gmail_sync.SyncOutcome(
+                    account_id=item.account_id,
+                    email=item.email,
+                    mode="auth",
+                    error=e.__class__.__name__,
+                )
+            )
+            continue
+        outcomes.append(
+            gmail_sync.sync_account(
+                conn,
+                settings=s,
+                account=item,
+                service=service,
+                rs=rs,
+                campaign=campaign,
+                backfill_days=backfill_days,
+            )
+        )
+    _print_sync(outcomes)
+
+
+def _print_sync(outcomes: list[gmail_sync.SyncOutcome]) -> None:
+    """One line per mailbox. A table would elide the mode in a narrow terminal."""
+    for o in outcomes:
+        p = o.progress
+        if not o.ok:
+            err.print(f"[red]{o.email or '-'}: failed ({o.error})[/red]")
+            continue
+        console.print(
+            f"{o.email or 'stored mail'}: {o.mode} - stored {p.landed},"
+            f" classified {p.classified}, new applications {p.created_applications},"
+            f" events {p.created_events}, needs review {p.needs_review}, errors {p.errors}"
+        )
+    if any(not o.ok for o in outcomes):
+        console.print("some mailboxes failed; run `jobpilot auth list` to see their health")
+
+
+@app.command("senders")
+def senders_cmd(
+    ctx: typer.Context,
+    account: Annotated[str | None, typer.Option("--account", help="Only this mailbox.")] = None,
+    top: Annotated[int, typer.Option("--top", help="Rows per section.")] = 30,
+    unmatched: Annotated[
+        bool,
+        typer.Option("--unmatched", help="Only senders no rule matches yet."),
+    ] = False,
+    as_yaml: Annotated[
+        bool,
+        typer.Option("--yaml", help="Print user_senders.yaml entries for the listed senders."),
+    ] = False,
+) -> None:
+    """Show who mails this inbox, so the rule files can be grown to cover them.
+
+    Repository rules only ever describe platforms and vendors. A company tenant seen here
+    belongs in JOBPILOT_DATA_DIR/rules/user_senders.yaml, which is never committed.
+    """
+    app_ctx = _ctx(ctx)
+    s = app_ctx.settings
+    conn = app_ctx.db()
+    account_id = None
+    if account:
+        found = EmailAccountRepo(conn).get_by_email(account)
+        if found is None:
+            raise _fail(f"no account {account.casefold()!r}")
+        account_id = found.account_id
+    rs, _ = gmail_sync.load_rule_set(conn, s)
+    report = EmailRepo(conn).senders_report(
+        account_id=account_id, top=max(top, 1), skipped_labels=tuple(s.skip_category_labels)
+    )
+
+    def matched(address: str) -> bool:
+        return rules.match_sender(rs, from_addr=address) is not None
+
+    addresses = [c for c in report.by_address if not unmatched or not matched(c.key)]
+    if as_yaml:
+        console.print("# paste into JOBPILOT_DATA_DIR/rules/user_senders.yaml")
+        console.print("version: 1")
+        console.print("items:")
+        for c in addresses[:top]:
+            slug = re.sub(r"[^a-z0-9]+", "_", c.key.split("@")[0].casefold()).strip("_")
+            console.print(f"  - rule_id: {slug or 'sender'}")
+            console.print(f"    from_pattern: '^{re.escape(c.key)}$'")
+            console.print("    platform: company")
+            console.print("    category: unknown")
+            console.print("    gate: true")
+            console.print("    company:   # fill in the company name")
+        return
+
+    for title, counts in (
+        ("by domain", report.by_domain),
+        ("by address", addresses),
+        ("by subject template", report.by_subject_template),
+    ):
+        table = Table(title=title)
+        table.add_column("value")
+        table.add_column("count")
+        table.add_column("newest")
+        for c in counts[:top]:
+            newest = (
+                datetime.fromtimestamp(c.latest_ms / 1000, tz=UTC).date().isoformat()
+                if c.latest_ms
+                else "-"
+            )
+            table.add_row(c.key or "-", str(c.count), newest)
+        console.print(table)
+    console.print(f"{report.total} messages stored")
+    if report.skipped_label_counts:
+        skipped = ", ".join(f"{k}={v}" for k, v in sorted(report.skipped_label_counts.items()))
+        console.print(f"skipped Gmail categories still in the mailbox: {skipped}")
+
+
+@company_app.command("employer")
+def company_employer(
+    ctx: typer.Context,
+    name: Annotated[
+        str | None, typer.Option("--set", help="Mark this company as the current employer.")
+    ] = None,
+    unset: Annotated[
+        str | None, typer.Option("--unset", help="Stop treating this company as the employer.")
+    ] = None,
+) -> None:
+    """Mark the current employer so their mail is not read as a selection process.
+
+    Mail from a current employer's domain goes to the review queue instead of creating events,
+    which is what a job search from inside a job needs (REQUIREMENTS 3.2).
+    """
+    app_ctx = _ctx(ctx)
+    conn = app_ctx.db()
+    companies = CompanyRepo(conn)
+    target = name or unset
+    if target:
+        norm = nfkc(target).casefold()
+        company = companies.get_by_norm(norm)
+        if company is None:
+            raise _fail(f"no company {target!r} on the board yet")
+        companies.set_current_employer(company.company_id, name is not None)
+        state = "is" if name is not None else "is no longer"
+        console.print(f"{company.name} {state} the current employer")
+        return
+    current = [c for c in companies.list_all() if c.is_current_employer]
+    if not current:
+        console.print("no current employer set; use `jobpilot company employer --set <name>`")
+        return
+    for c in current:
+        console.print(f"{c.name} (domain: {c.domain or '-'})")
 
 
 @auth_app.command("list")

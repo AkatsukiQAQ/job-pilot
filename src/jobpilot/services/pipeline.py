@@ -1,0 +1,778 @@
+"""One message in, one classification (and maybe one event) out.
+
+The module has two halves, the same split ``services/status.py`` uses:
+
+* ``classify_message`` is pure. Given the compiled rules and a stored message it returns the
+  ``EmailClassificationCreate`` the rules imply. That object is the seam a later LLM tier would
+  fill (decision D37), so nothing else in the pipeline needs to change when it arrives.
+* ``process_message`` is one transaction: resolve the company, find or create the application,
+  append the event, re-derive the status, store the classification.
+
+Re-running either half over the same message changes nothing: the event's UNIQUE key includes
+the Gmail id, and a message whose classification already carries a human verdict is skipped.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from dataclasses import dataclass
+from datetime import UTC, datetime
+
+from jobpilot.classify import extract, phrases
+from jobpilot.classify.rules import RuleSet, SenderHit, UrlHit, match_sender, match_urls
+from jobpilot.classify.rules import phrase_rule_id as _phrase_rule_id
+from jobpilot.connectors.gmail.parse import get_body_urls
+from jobpilot.domain import (
+    CATEGORY_DEFAULT_EVENT,
+    DEFAULT_REVIEW_THRESHOLD,
+    NON_PROCESS_CATEGORIES,
+    STATUS_RANK,
+    AliasKind,
+    Application,
+    ApplicationCreate,
+    ApplicationStatus,
+    Campaign,
+    ClassifyMethod,
+    CompanyCreate,
+    EmailCategory,
+    EmailClassificationCreate,
+    EmailMessage,
+    EmailMessageCreate,
+    EventCreate,
+    EventSource,
+    EventType,
+    Origin,
+    ReviewReason,
+    Track,
+)
+from jobpilot.services import resolve, status
+from jobpilot.store.db import transaction
+from jobpilot.store.repo import (
+    ApplicationRepo,
+    AutoUpdate,
+    ClassificationRepo,
+    CompanyRepo,
+    EmailRepo,
+    EventRepo,
+    RuleRepo,
+)
+
+SOURCE = "sync"
+SUMMARY_MAX = 120  # application_event.summary column limit
+
+# Confidence a deterministic rule alone is worth, before the phrase tier agrees or disagrees.
+SENDER_CATEGORY_CONFIDENCE = 0.90
+AGREEMENT_BONUS = 0.05
+MAX_CONFIDENCE = 0.95
+# The sender template and the body disagree: the body usually wins, but never unreviewed.
+CONFLICT_CAP = 0.65
+PLATFORM_ONLY_CONFIDENCE = 0.40
+UNKNOWN_CONFIDENCE = 0.30
+NEWSLETTER_CONFIDENCE = 0.80
+SELF_SENT_CONFIDENCE = 1.0
+# Phrase score -> confidence, highest step first.
+SCORE_STEPS: tuple[tuple[float, float], ...] = (
+    (4.0, 0.92),
+    (2.5, 0.82),
+    (1.5, 0.75),
+    (0.8, 0.55),
+)
+FLOOR_CONFIDENCE = 0.40
+# A rule needs this many verdicts before its observed precision may demote it (ARCHITECTURE 5.1).
+DEMOTION_MIN_VERDICTS = 20
+DEMOTION_PRECISION = 0.90
+
+NEXT_ACTION_PORTAL = "portal_check"
+
+
+@dataclass
+class ProcessResult:
+    """What one message did to the database."""
+
+    msg_id: int
+    category: EmailCategory
+    application_id: int | None = None
+    event_id: int | None = None
+    created_application: bool = False
+    created_event: bool = False
+    needs_review: bool = False
+    skipped: bool = False
+
+
+def _score_confidence(score: float) -> float:
+    for threshold, confidence in SCORE_STEPS:
+        if score >= threshold:
+            return confidence
+    return FLOOR_CONFIDENCE
+
+
+def demoted_rules(conn: sqlite3.Connection) -> frozenset[str]:
+    """Rules whose observed precision has fallen below the auto-apply bar.
+
+    Their classifications still record an event, but capped below the review threshold, so the
+    event waits for a verdict instead of moving a status (ARCHITECTURE 5.1).
+    """
+    out: set[str] = set()
+    for row in RuleRepo(conn).stats():
+        # A rule that has never fired has no rule_stat row, so the outer join yields NULLs.
+        confirmed = int(row["n_confirmed"] or 0)
+        decided = confirmed + int(row["n_rejected"] or 0)
+        if decided < DEMOTION_MIN_VERDICTS:
+            continue
+        if confirmed / decided < DEMOTION_PRECISION:
+            out.add(str(row["rule_id"]))
+    return frozenset(out)
+
+
+def needs_full(
+    rs: RuleSet,
+    message: EmailMessage | EmailMessageCreate,
+    *,
+    own_addresses: frozenset[str] = frozenset(),
+) -> bool:
+    """Decide from headers alone whether the body is worth 20 more quota units.
+
+    URL rules are evaluated against the snippet here, because body URLs only exist once the body
+    has been fetched; the snippet is the one place a link shows up before that.
+    """
+    if _is_self_sent(message, own_addresses):
+        return False
+    sender = match_sender(
+        rs,
+        from_addr=message.from_addr,
+        from_name=message.from_name,
+        reply_to_addr=message.reply_to_addr,
+        sender_addr=message.sender_addr,
+        subject=message.subject,
+    )
+    if sender is not None and sender.rule.gate:
+        return True
+    if any(hit.rule.gate for hit in match_urls(rs, get_body_urls(message.snippet))):
+        return True
+    result = phrases.score(rs.phrases, subject=message.subject, body=message.snippet)
+    return any(
+        score >= 1.0
+        for category, score in result.scores.items()
+        if EmailCategory(category) not in NON_PROCESS_CATEGORIES
+    )
+
+
+def _is_self_sent(
+    message: EmailMessage | EmailMessageCreate, own_addresses: frozenset[str]
+) -> bool:
+    address = (message.from_addr or "").casefold()
+    return bool(address and address in own_addresses) or "SENT" in message.label_ids
+
+
+def _company_text(
+    rs: RuleSet, message: EmailMessage | EmailMessageCreate, sender: SenderHit | None
+) -> str | None:
+    """The company as this message names it; never the sender domain of a relay."""
+    if sender is not None:
+        if sender.rule.company:
+            return sender.rule.company
+        if sender.rule.company_from == "subject":
+            return resolve.company_from_subject(rs, message.subject)
+        if sender.rule.company_from == "display_name":
+            return resolve.clean_display_name(rs, message.from_name)
+        if sender.rule.relay:
+            return resolve.company_from_subject(rs, message.subject)
+    return resolve.clean_display_name(rs, message.from_name)
+
+
+def classify_message(
+    rs: RuleSet,
+    message: EmailMessage,
+    *,
+    own_addresses: frozenset[str] = frozenset(),
+    review_threshold: float = DEFAULT_REVIEW_THRESHOLD,
+    demoted: frozenset[str] = frozenset(),
+) -> tuple[EmailClassificationCreate, phrases.PhraseResult]:
+    """Pure rules-and-phrases verdict for one stored message."""
+    sender = match_sender(
+        rs,
+        from_addr=message.from_addr,
+        from_name=message.from_name,
+        reply_to_addr=message.reply_to_addr,
+        sender_addr=message.sender_addr,
+        subject=message.subject,
+    )
+    url_hits = match_urls(rs, message.body_urls)
+    result = phrases.score(rs.phrases, subject=message.subject, body=message.body_text)
+
+    if _is_self_sent(message, own_addresses):
+        return (
+            EmailClassificationCreate(
+                msg_id=message.msg_id,
+                is_job_related=False,
+                category=EmailCategory.OTHER,
+                confidence=SELF_SENT_CONFIDENCE,
+                method=ClassifyMethod.RULE,
+                language=message.language,
+            ),
+            result,
+        )
+
+    # A rejection is only a rejection when a core negative phrase fired: the closing courtesy of
+    # a Japanese offer letter shares most of its wording with a rejection.
+    if (
+        EmailCategory.REJECTION.value in result.scores
+        and EmailCategory.REJECTION.value not in result.core_hit
+    ):
+        result.scores.pop(EmailCategory.REJECTION.value, None)
+        result.top.pop(EmailCategory.REJECTION.value, None)
+
+    decision = _decide(sender, url_hits, result)
+    category, confidence = decision.category, decision.confidence
+    category, confidence = _resolve_result_notice(category, confidence, result, review_threshold)
+    category, confidence = _apply_newsletter_gate(category, confidence, message, sender, result)
+
+    review_reason: ReviewReason | None = None
+    if not decision.trusted(demoted):
+        confidence = min(confidence, review_threshold - 0.01)
+        review_reason = ReviewReason.UNVERIFIED_RULE
+
+    found = extract.extract(
+        rs,
+        body=message.body_text,
+        url_hits=url_hits,
+        received_at=datetime.fromtimestamp(message.internal_date_ms / 1000, tz=UTC),
+        result=result,
+    )
+    resolved = EmailCategory(category)
+    is_job_related = resolved not in NON_PROCESS_CATEGORIES
+    default_event = CATEGORY_DEFAULT_EVENT[resolved]
+    override = result.event_type(category)
+    event_type = EventType(override) if override else default_event
+    needs_review = is_job_related and confidence < review_threshold
+    return (
+        EmailClassificationCreate(
+            msg_id=message.msg_id,
+            is_job_related=is_job_related,
+            category=resolved,
+            confidence=round(confidence, 3),
+            method=ClassifyMethod.RULE,
+            company=_company_text(rs, message, sender),
+            company_slug=_slug(sender, url_hits),
+            ats=sender.rule.platform
+            if sender
+            else (url_hits[0].rule.platform if url_hits else None),
+            event_type=event_type,
+            action_required=bool(found.portal_url) or found.meeting_link_pending,
+            deadline_iso=found.deadline.isoformat() if found.deadline else None,
+            meeting_url=found.meeting_url,
+            meeting_link_pending=found.meeting_link_pending,
+            portal_url=found.portal_url,
+            language=message.language,
+            rule_id=decision.rule_id,
+            scores=dict(result.scores) or None,
+            needs_review=needs_review,
+            review_reason=(review_reason or ReviewReason.LOW_CONFIDENCE) if needs_review else None,
+        ),
+        result,
+    )
+
+
+def _slug(sender: SenderHit | None, url_hits: list[UrlHit]) -> str | None:
+    if sender is not None and sender.company_slug:
+        return sender.company_slug
+    return next((hit.company_slug for hit in url_hits if hit.company_slug), None)
+
+
+@dataclass(frozen=True)
+class Decision:
+    """What the two tiers concluded, and which rules stand behind it."""
+
+    category: str
+    confidence: float
+    rule_id: str | None  # the rule credited in rule_stat
+    platform_rule_id: str | None  # the sender/URL rule that identified the platform, if any
+    platform_verified: bool
+
+    def trusted(self, demoted: frozenset[str]) -> bool:
+        """Whether this classification may move state without a human looking at it.
+
+        The gate is the *platform* rule, not the phrase. A sender pattern is a checkable claim
+        about a vendor, so an unverified one must not auto-apply (regions/base.py says so).
+        Phrase wording is different: plain sentences like "thank you for applying" are not in
+        doubt, yet almost none of them has a citable page, so gating on phrase provenance would
+        send every ordinary message to review and defeat the point of the step.
+        """
+        if not self.platform_verified:
+            return False
+        return not ({self.rule_id, self.platform_rule_id} & demoted)
+
+
+def _decide(
+    sender: SenderHit | None,
+    url_hits: list[UrlHit],
+    result: phrases.PhraseResult,
+) -> Decision:
+    """Pick the category and how much to trust it, plus the rules that back it."""
+    typed_url = next((hit for hit in url_hits if hit.rule.category), None)
+    if sender is not None:
+        platform_id: str | None = sender.rule_id
+        platform_verified = sender.rule.verified
+        rule_category = sender.rule.category if sender.rule.category != "unknown" else None
+    elif typed_url is not None:
+        platform_id = typed_url.rule_id
+        platform_verified = typed_url.rule.verified
+        rule_category = typed_url.rule.category
+    else:
+        platform_id, platform_verified, rule_category = None, True, None
+    if rule_category is None and typed_url is not None and sender is not None:
+        # The sender only named the platform; a typed URL can still name the stage.
+        rule_category = typed_url.rule.category
+
+    best = result.best()
+    if best is not None:
+        phrase_category, score = best
+        top = result.top[phrase_category]
+        confidence = _score_confidence(score)
+        phrase_id = _phrase_rule_id(top.region_pack, phrase_category)
+        if rule_category == phrase_category:
+            confidence = min(MAX_CONFIDENCE, confidence + AGREEMENT_BONUS)
+            credited = platform_id or phrase_id
+        elif rule_category is not None:
+            # Body and template disagree; the body is more specific but never goes unreviewed.
+            confidence = min(confidence, CONFLICT_CAP)
+            credited = phrase_id
+        else:
+            credited = phrase_id
+        return Decision(phrase_category, confidence, credited, platform_id, platform_verified)
+
+    if rule_category is not None:
+        return Decision(
+            rule_category, SENDER_CATEGORY_CONFIDENCE, platform_id, platform_id, platform_verified
+        )
+    if platform_id is not None:  # platform recognised, stage not stated anywhere we can read
+        return Decision(
+            EmailCategory.OTHER.value,
+            PLATFORM_ONLY_CONFIDENCE,
+            platform_id,
+            platform_id,
+            platform_verified,
+        )
+    return Decision(EmailCategory.OTHER.value, UNKNOWN_CONFIDENCE, None, None, True)
+
+
+def _resolve_result_notice(
+    category: str, confidence: float, result: phrases.PhraseResult, review_threshold: float
+) -> tuple[str, float]:
+    """ "The results are out" says nothing by itself; the body has to say which way."""
+    if category != EmailCategory.RESULT_NOTICE.value:
+        return category, confidence
+    if EmailCategory.REJECTION.value in result.core_hit:
+        return EmailCategory.REJECTION.value, confidence
+    if result.has(phrases.PASS_MARKER):
+        return EmailCategory.SCREENING_PASS.value, confidence
+    return category, min(confidence, review_threshold - 0.01)
+
+
+def _apply_newsletter_gate(
+    category: str,
+    confidence: float,
+    message: EmailMessage,
+    sender: SenderHit | None,
+    result: phrases.PhraseResult,
+) -> tuple[str, float]:
+    """Bulk mail is dropped, but never at the cost of swallowing real ATS mail.
+
+    All three conditions must hold: the message advertises an unsubscribe link, no verified
+    vendor rule claimed it, and it either reads like bulk mail or scored no process category at
+    all. A Greenhouse template nobody has written a phrase for yet therefore goes to review
+    rather than into the bin.
+    """
+    if not message.has_list_unsubscribe:
+        return category, confidence
+    vendor_claimed = sender is not None and sender.rule.verified
+    if vendor_claimed:
+        return category, confidence
+    if result.has(phrases.NEWSLETTER_MARKER) or not result.scores:
+        return EmailCategory.NEWSLETTER.value, NEWSLETTER_CONFIDENCE
+    return category, confidence
+
+
+# ---------------------------------------------------------------------------- persistence
+
+
+def process_message(
+    conn: sqlite3.Connection,
+    *,
+    rs: RuleSet,
+    message: EmailMessage,
+    campaign: Campaign,
+    review_threshold: float = DEFAULT_REVIEW_THRESHOLD,
+    own_addresses: frozenset[str] = frozenset(),
+    demoted: frozenset[str] = frozenset(),
+    source: str = SOURCE,
+) -> ProcessResult:
+    """Classify one stored message and write what it implies, in a single transaction."""
+    classifications = ClassificationRepo(conn)
+    existing = classifications.get(message.msg_id)
+    if existing is not None and existing.user_verdict is not None:
+        # A human already decided this one; automatic passes never revisit it.
+        return ProcessResult(
+            msg_id=message.msg_id,
+            category=existing.category,
+            skipped=True,
+            application_id=existing.application_id,
+            event_id=existing.event_id,
+        )
+
+    create, result = classify_message(
+        rs,
+        message,
+        own_addresses=own_addresses,
+        review_threshold=review_threshold,
+        demoted=demoted,
+    )
+    with transaction(conn):
+        if not create.is_job_related or EmailCategory(create.category) in NON_PROCESS_CATEGORIES:
+            classifications.upsert(create)
+            _bump(conn, create.rule_id)
+            return ProcessResult(msg_id=message.msg_id, category=create.category)
+
+        employer_domain = _employer_domain(rs, message, create, result)
+        resolution = _resolve(conn, rs, create, domain=employer_domain)
+        company_id = _company_id(
+            conn, rs=rs, create=create, resolution=resolution, review_threshold=review_threshold
+        )
+        if company_id is None:
+            create.needs_review = True
+            create.review_reason = resolution.reason or ReviewReason.UNKNOWN_COMPANY
+            create.candidates = resolution.candidates or None
+            classifications.upsert(create)
+            _bump(conn, create.rule_id)
+            return ProcessResult(msg_id=message.msg_id, category=create.category, needs_review=True)
+
+        outcome = _attach(
+            conn,
+            rs=rs,
+            message=message,
+            create=create,
+            result=result,
+            campaign=campaign,
+            company_id=company_id,
+            review_threshold=review_threshold,
+            source=source,
+        )
+        if outcome.application_id is not None:
+            learn_aliases(
+                conn,
+                company_id=company_id,
+                rs=rs,
+                name_text=create.company,
+                domain=employer_domain,
+                slug=create.company_slug,
+            )
+        classifications.upsert(create)
+        _bump(conn, create.rule_id)
+        return outcome
+
+
+def _bump(conn: sqlite3.Connection, rule_id: str | None) -> None:
+    if rule_id:
+        RuleRepo(conn).bump_fired(rule_id)
+
+
+def _employer_domain(
+    rs: RuleSet,
+    message: EmailMessage,
+    create: EmailClassificationCreate,
+    result: phrases.PhraseResult,
+) -> str | None:
+    """The sender domain, but only when it actually belongs to the employer.
+
+    A vendor address (an ATS, a navi site, a test provider) identifies the platform, so treating
+    it as the company would merge every employer using that vendor into one row. A forwarded
+    message's outer domain is the forwarder's, which is usually the user themselves.
+    """
+    if result.has(phrases.FORWARD_MARKER):
+        return None
+    sender = match_sender(
+        rs,
+        from_addr=message.from_addr,
+        from_name=message.from_name,
+        reply_to_addr=message.reply_to_addr,
+        sender_addr=message.sender_addr,
+        subject=message.subject,
+    )
+    if sender is not None:
+        return None
+    return message.from_domain
+
+
+def _resolve(
+    conn: sqlite3.Connection,
+    rs: RuleSet,
+    create: EmailClassificationCreate,
+    *,
+    domain: str | None,
+) -> resolve.Resolution:
+    return resolve.resolve_company(
+        conn, rs=rs, name_text=create.company, domain=domain, slug=create.company_slug
+    )
+
+
+def _company_id(
+    conn: sqlite3.Connection,
+    *,
+    rs: RuleSet,
+    create: EmailClassificationCreate,
+    resolution: resolve.Resolution,
+    review_threshold: float,
+) -> int | None:
+    """The company to attach to, creating it when decision D23 allows.
+
+    A new company row is only ever created from a name the message stated. Ambiguity, a current
+    employer, or a message that is not confident enough all return None, which sends it to the
+    review queue with no rows written.
+    """
+    if resolution.company is not None:
+        return None if resolution.reason is not None else resolution.company.company_id
+    if resolution.reason is not ReviewReason.UNKNOWN_COMPANY:
+        return None  # ambiguous candidates: the user picks
+    if not resolution.name_text or not resolution.name_norm:
+        return None
+    if not _may_create(create, review_threshold):
+        return None
+    return create_company(conn, rs=rs, name=resolution.name_text)
+
+
+def _track(campaign: Campaign, result: phrases.PhraseResult) -> Track:
+    """A cycle's default track, unless the wording says this is an internship process."""
+    if result.track_hint() == Track.INTERN.value:
+        return Track.INTERN
+    return Track(campaign.kind.value)
+
+
+def _attach(
+    conn: sqlite3.Connection,
+    *,
+    rs: RuleSet,
+    message: EmailMessage,
+    create: EmailClassificationCreate,
+    result: phrases.PhraseResult,
+    campaign: Campaign,
+    company_id: int,
+    review_threshold: float,
+    source: str,
+) -> ProcessResult:
+    """Find or create the application, append the event, re-derive the status."""
+    applications = ApplicationRepo(conn)
+    emails = EmailRepo(conn)
+    track = _track(campaign, result)
+
+    application: Application | None = None
+    thread_id = emails.thread_application(message.account_id, message.thread_id)
+    if thread_id is not None:
+        application = applications.get(thread_id)
+
+    created_application = False
+    if application is None:
+        matches = _matching_applications(conn, campaign.campaign_id, company_id, track)
+        if len(matches) == 1:
+            application = matches[0]
+        elif len(matches) > 1:
+            create.needs_review = True
+            create.review_reason = ReviewReason.AMBIGUOUS_COMPANY
+            create.candidates = [
+                {"application_id": a.application_id, "role": a.role} for a in matches[:3]
+            ]
+            return ProcessResult(msg_id=message.msg_id, category=create.category, needs_review=True)
+        elif _may_create(create, review_threshold):
+            application = applications.add(
+                ApplicationCreate(
+                    campaign_id=campaign.campaign_id,
+                    company_id=company_id,
+                    track=track,
+                    role=create.role,
+                    role_norm="",
+                    channel=EventSource.GMAIL.value,
+                    origin=Origin.AUTO,
+                ),
+                actor="system",
+                source=source,
+            )
+            created_application = True
+        else:
+            create.needs_review = True
+            create.review_reason = create.review_reason or ReviewReason.LOW_CONFIDENCE
+            return ProcessResult(msg_id=message.msg_id, category=create.category, needs_review=True)
+
+    application_id = application.application_id
+    before_status = application.auto_status
+    event_id, created_event = _log_event(
+        conn,
+        message=message,
+        create=create,
+        application_id=application_id,
+        source=source,
+    )
+    create.application_id = application_id
+    create.event_id = event_id
+    if created_event:
+        application = status.recompute(
+            conn, application_id, source=source, review_threshold=review_threshold
+        )
+    _apply_extras(
+        conn,
+        application=application,
+        create=create,
+        before_status=before_status,
+        source=source,
+    )
+    return ProcessResult(
+        msg_id=message.msg_id,
+        category=create.category,
+        application_id=application_id,
+        event_id=event_id,
+        created_application=created_application,
+        created_event=created_event,
+        needs_review=create.needs_review,
+    )
+
+
+def _matching_applications(
+    conn: sqlite3.Connection, campaign_id: int, company_id: int, track: Track
+) -> list[Application]:
+    """Every application for this company and track, whatever role it records.
+
+    Deliberately not ApplicationRepo.find_natural: that matches role_norm exactly, and mail
+    rarely states a role, so an empty role_norm would miss a hand-entered "Acme - ML Engineer"
+    and create a second Acme row next to it.
+    """
+    rows = conn.execute(
+        "SELECT * FROM application WHERE campaign_id = ? AND company_id = ? AND track = ?"
+        " ORDER BY application_id",
+        (campaign_id, company_id, track.value),
+    ).fetchall()
+    return [Application.from_row(r) for r in rows]
+
+
+def _may_create(create: EmailClassificationCreate, review_threshold: float) -> bool:
+    """Decision D23: confident enough, and the message actually implies a stage.
+
+    "Decided by a verified rule" is already folded into the confidence: classify_message caps an
+    unverified or demoted rule below the review threshold, so clearing it here implies it.
+    """
+    return (
+        create.confidence >= review_threshold
+        and create.event_type is not None
+        and not create.needs_review
+    )
+
+
+def _log_event(
+    conn: sqlite3.Connection,
+    *,
+    message: EmailMessage,
+    create: EmailClassificationCreate,
+    application_id: int,
+    source: str,
+) -> tuple[int | None, bool]:
+    if create.event_type is None:
+        return None, False
+    occurred_at = datetime.fromtimestamp(message.internal_date_ms / 1000, tz=UTC)
+    event, inserted = EventRepo(conn).add_idempotent(
+        EventCreate(
+            application_id=application_id,
+            event_type=create.event_type,
+            occurred_at=occurred_at,
+            source=EventSource.GMAIL,
+            source_ref=f"gmail:{message.account_id}:{message.gmail_id}",
+            confidence=create.confidence,
+            summary=(message.subject_public or message.subject)[:SUMMARY_MAX] or None,
+        ),
+        actor="system",
+        source=source,
+    )
+    return event.event_id, inserted
+
+
+def _apply_extras(
+    conn: sqlite3.Connection,
+    *,
+    application: Application,
+    create: EmailClassificationCreate,
+    before_status: ApplicationStatus,
+    source: str,
+) -> None:
+    """Carry the deadline, portal link and to-do across, without overwriting user intent."""
+    deadline = (
+        datetime.fromisoformat(create.deadline_iso).astimezone(UTC) if create.deadline_iso else None
+    )
+    next_action = None
+    if (
+        create.category == EmailCategory.PORTAL_UPDATE
+        and application.next_action is None
+        and create.portal_url
+    ):
+        next_action = NEXT_ACTION_PORTAL
+    progressed = STATUS_RANK.get(application.auto_status, 0) > STATUS_RANK.get(before_status, 0)
+    if deadline is None and not create.portal_url and next_action is None and not progressed:
+        return
+    ApplicationRepo(conn).update_auto(
+        application.application_id,
+        AutoUpdate(
+            deadline_at=deadline,
+            portal_url=create.portal_url,
+            next_action=next_action,
+            # Reaching a later stage means whatever was pending is done (same rule as manual entry).
+            clear_next_action=progressed and next_action is None,
+        ),
+        actor="system",
+        source=source,
+    )
+
+
+def learn_aliases(
+    conn: sqlite3.Connection,
+    *,
+    company_id: int,
+    rs: RuleSet,
+    name_text: str | None = None,
+    domain: str | None = None,
+    slug: str | None = None,
+    source: str = "rule",
+) -> None:
+    """Remember how this company was spelled, so the next mail resolves on the first try."""
+    companies = CompanyRepo(conn)
+    if name_text:
+        norm = resolve.normalize_company_name(name_text, rs.suffixes)
+        if norm:
+            companies.add_alias(AliasKind.NAME, norm, company_id, source=source)
+    if domain:
+        companies.add_alias(AliasKind.DOMAIN, domain.casefold(), company_id, source=source)
+    if slug:
+        companies.add_alias(AliasKind.SLUG, slug.casefold(), company_id, source=source)
+
+
+def create_company(
+    conn: sqlite3.Connection, *, rs: RuleSet, name: str, source: str = SOURCE
+) -> int:
+    """Create a company row from a name the mail actually stated. Never from a bare domain."""
+    norm = resolve.normalize_company_name(name, rs.suffixes)
+    if not norm:
+        raise ValueError("company name normalises to nothing")
+    companies = CompanyRepo(conn)
+    existing = companies.get_by_norm(norm)
+    if existing is not None:
+        return existing.company_id
+    created = companies.add(
+        CompanyCreate(name=name.strip(), name_norm=norm), actor="system", source=source
+    )
+    return created.company_id
+
+
+__all__ = [
+    "Decision",
+    "ProcessResult",
+    "classify_message",
+    "create_company",
+    "demoted_rules",
+    "learn_aliases",
+    "needs_full",
+    "process_message",
+]

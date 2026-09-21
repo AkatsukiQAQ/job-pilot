@@ -1,0 +1,131 @@
+# Region-pack data, schema v1. Every item MUST carry verified + source_url (see stages.yaml).
+# Chinese phrases live in the global pack: they are not tied to one market, and every pack loads
+# global_en alongside itself. Minimal starter set — grow it from `jobpilot senders` output after
+# the first backfill rather than guessing which platforms actually reach this mailbox.
+# Item shape and helper categories: see phrases.en.yaml.
+version: 1
+items:
+  - phrase: '感谢您(应聘|投递|的投递)'
+    category: application_ack
+    weight: 2.5
+    regex: true
+    scope: any
+    verified: false
+    source_url: null
+  - phrase: '(已收到您的简历|投递成功)'
+    category: application_ack
+    weight: 2.5
+    regex: true
+    scope: any
+    verified: false
+    source_url: null
+  - phrase: '(面试邀请|面试通知|邀请您参加面试)'
+    category: interview_confirmed
+    weight: 2.5
+    regex: true
+    scope: any
+    event_type: interview
+    verified: false
+    source_url: https://zhaopin.hrloo.com/hr/tools/template/120
+  - phrase: '面试安排'
+    category: scheduling_request
+    weight: 2.0
+    scope: any
+    verified: false
+    source_url: https://zhaopin.hrloo.com/hr/tools/template/120
+  - phrase: '(笔试|在线测评|编程测试)(通知|邀请)?'
+    category: assessment_invite
+    weight: 2.5
+    regex: true
+    scope: any
+    event_type: web_test
+    verified: false
+    source_url: null
+  - phrase: '很遗憾'
+    category: rejection
+    weight: 3.0
+    core: true
+    scope: body
+    verified: false
+    source_url: null
+  - phrase: '(暂不合适|不太匹配|未能通过)'
+    category: rejection
+    weight: 3.0
+    regex: true
+    core: true
+    scope: body
+    verified: false
+    source_url: null
+  - phrase: '(录用通知|录用意向|入职通知)'
+    category: offer
+    weight: 3.0
+    regex: true
+    scope: any
+    event_type: offer
+    verified: false
+    source_url: null
+  - phrase: '(实习生?招聘|暑期实习)'
+    category: event
+    weight: 1.5
+    regex: true
+    scope: any
+    track_hint: intern
+    verified: false
+    source_url: null
+  - phrase: '(进入下一轮|通过初筛|恭喜您通过)'
+    category: pass_marker
+    weight: 1.0
+    regex: true
+    scope: body
+    verified: false
+    source_url: null
+  - phrase: '(截止日期|截止时间|请于.{0,12}前)'
+    category: deadline_marker
+    weight: 1.0
+    regex: true
+    scope: body
+    verified: false
+    source_url: null
+  - phrase: '(招聘团队|人力资源部|人事部|校园招聘)'
+    category: display_name_noise
+    weight: 1.0
+    regex: true
+    scope: any
+    verified: false
+    source_url: null
+  - phrase: '这里'
+    category: generic_anchor
+    weight: 1.0
+    scope: any
+    verified: false
+    source_url: null
+  - phrase: '点击'
+    category: generic_anchor
+    weight: 1.0
+    scope: any
+    verified: false
+    source_url: null
+  - phrase: '点击这里'
+    category: generic_anchor
+    weight: 1.0
+    scope: any
+    verified: false
+    source_url: null
+  - phrase: '详情'
+    category: generic_anchor
+    weight: 1.0
+    scope: any
+    verified: false
+    source_url: null
+  - phrase: '查看'
+    category: generic_anchor
+    weight: 1.0
+    scope: any
+    verified: false
+    source_url: null
+  - phrase: '报名'
+    category: generic_anchor
+    weight: 1.0
+    scope: any
+    verified: false
+    source_url: null

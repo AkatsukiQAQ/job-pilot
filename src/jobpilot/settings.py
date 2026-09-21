@@ -15,7 +15,7 @@ from platformdirs import user_data_dir
 from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from jobpilot.domain import CampaignKind
+from jobpilot.domain import DEFAULT_REVIEW_THRESHOLD, CampaignKind
 
 APP_DIR_NAME = "JobPilot"  # %LOCALAPPDATA%\JobPilot | ~/.local/share/JobPilot
 
@@ -60,7 +60,7 @@ class Settings(BaseSettings):
     gmail_skip_categories: str = "promotions,social"
     body_retention_days: int = Field(default=90, ge=1)
     llm_body_chars: int = Field(default=4000, ge=500, le=20000)
-    review_threshold: float = Field(default=0.7, ge=0.0, le=1.0)
+    review_threshold: float = Field(default=DEFAULT_REVIEW_THRESHOLD, ge=0.0, le=1.0)
 
     # google oauth (Phase 1)
     google_client_secret_path: Path | None = None  # derived: secrets_dir / "client_secret.json"

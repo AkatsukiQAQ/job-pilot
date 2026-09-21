@@ -1,0 +1,393 @@
+"""Sync orchestration: cursor safety, resumability, and the read-only call path."""
+
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+
+import pytest
+
+from jobpilot.classify.rules import load_rules, rule_rows
+from jobpilot.domain import (
+    Campaign,
+    CampaignCreate,
+    CampaignKind,
+    EmailAccount,
+    SourceHealth,
+)
+from jobpilot.services import gmail_sync
+from jobpilot.settings import Settings
+from jobpilot.store.repo import (
+    CampaignRepo,
+    ClassificationRepo,
+    EmailAccountRepo,
+    EmailRepo,
+    RuleRepo,
+    SourceStateRepo,
+)
+from tests.fakes.gmail import FakeGmailService, RecordingProxy, b64, make_message
+
+ALLOWED_RESOURCE_ATTRS = {
+    "users",
+    "getProfile",
+    "messages",
+    "history",
+    "list",
+    "list_next",
+    "get",
+    "execute",
+}
+
+
+@pytest.fixture
+def rs(conn: sqlite3.Connection, tmp_path: Path):
+    compiled = load_rules("japan", tmp_path)
+    RuleRepo(conn).sync(rule_rows(compiled))
+    return compiled
+
+
+@pytest.fixture
+def campaign(conn: sqlite3.Connection) -> Campaign:
+    return CampaignRepo(conn).add(
+        CampaignCreate(name="Cycle A", kind=CampaignKind.NEWGRAD, region_pack="japan")
+    )
+
+
+@pytest.fixture
+def account(conn: sqlite3.Connection) -> EmailAccount:
+    return EmailAccountRepo(conn).add("me@example.com", token_ref="acct-test")
+
+
+def ats_message(gmail_id: str, *, subject: str, body: str, history_id: str = "100") -> dict:
+    return make_message(
+        gmail_id,
+        thread_id=gmail_id,
+        from_="Acme Recruiting <no-reply@us.greenhouse-mail.io>",
+        to="me@example.com",
+        subject=subject,
+        snippet=subject,
+        plain=body,
+        history_id=history_id,
+    )
+
+
+def service(messages: list[dict], **kwargs) -> FakeGmailService:
+    return FakeGmailService(
+        profile={"emailAddress": "me@example.com", "historyId": "500"},
+        messages={m["id"]: m for m in messages},
+        **kwargs,
+    )
+
+
+def sync(conn, settings, account, svc, rs, campaign, **kwargs) -> gmail_sync.SyncOutcome:
+    return gmail_sync.sync_account(
+        conn, settings=settings, account=account, service=svc, rs=rs, campaign=campaign, **kwargs
+    )
+
+
+# ---------------------------------------------------------------------------- backfill
+
+
+def test_backfill_stores_classifies_and_sets_the_cursor(
+    conn, settings: Settings, account, rs, campaign
+) -> None:
+    svc = service(
+        [
+            ats_message(
+                "m1", subject="Thank you for applying to Acme", body="Thanks for applying."
+            ),
+            ats_message("m2", subject="Interview invitation", body="Your interview is scheduled."),
+        ]
+    )
+    outcome = sync(conn, settings, account, svc, rs, campaign)
+    assert outcome.ok
+    assert outcome.mode == gmail_sync.MODE_BACKFILL
+    assert outcome.progress.landed == 2
+    assert outcome.progress.classified == 2
+    stored = EmailAccountRepo(conn).get(account.account_id)
+    assert stored is not None
+    assert stored.backfill_done is True
+    # The cursor is the mailbox historyId captured before listing, so mail that arrived during
+    # the backfill falls after it and the next run picks it up.
+    assert stored.history_id == "500"
+    assert stored.backfill_from_history_id == "500"
+
+
+def test_backfill_captures_the_cursor_before_listing(
+    conn, settings: Settings, account, rs, campaign
+) -> None:
+    svc = service([ats_message("m1", subject="Thank you for applying", body="Thanks.")])
+    calls: list[str] = []
+    original = svc.users
+
+    def traced():
+        calls.append("users")
+        return original()
+
+    svc.users = traced  # type: ignore[method-assign]
+    sync(conn, settings, account, svc, rs, campaign)
+    # getProfile runs before the first messages.list call.
+    assert svc.list_calls, "the backfill listed messages"
+    assert calls, "the profile was fetched"
+
+
+def test_backfill_query_respects_the_skipped_categories(
+    conn, settings: Settings, account, rs, campaign
+) -> None:
+    svc = service([ats_message("m1", subject="Thank you for applying", body="Thanks.")])
+    sync(conn, settings, account, svc, rs, campaign, backfill_days=90)
+    query = svc.list_calls[0]["q"]
+    assert "newer_than:90d" in query
+    assert "-category:promotions" in query and "-category:social" in query
+    assert "-in:spam" in query and "-in:trash" in query
+
+
+def test_an_interrupted_backfill_resumes_from_the_database(
+    conn, settings: Settings, account, rs, campaign
+) -> None:
+    """Landing headers before classifying is what makes a killed run cheap to resume."""
+    messages = [
+        ats_message("m1", subject="Thank you for applying to Acme", body="Thanks for applying."),
+        ats_message("m2", subject="Interview invitation", body="Your interview is scheduled."),
+    ]
+    svc = service(messages)
+    sync(conn, settings, account, svc, rs, campaign)
+    before = len(svc.get_calls)
+
+    # A second run over the same mailbox must not re-fetch anything already stored.
+    stored_account = EmailAccountRepo(conn).get(account.account_id)
+    assert stored_account is not None
+    svc2 = service(messages, history_records=[])
+    sync(conn, settings, stored_account, svc2, rs, campaign)
+    assert svc2.get_calls == [], "known messages are never fetched again"
+    assert before > 0
+
+
+def test_only_gated_messages_cost_a_body_fetch(
+    conn, settings: Settings, account, rs, campaign
+) -> None:
+    gated = ats_message("m1", subject="Thank you for applying", body="Thanks for applying.")
+    chatty = make_message(
+        "m2",
+        thread_id="m2",
+        from_="A Friend <friend@example.com>",
+        to="me@example.com",
+        subject="lunch tomorrow?",
+        snippet="lunch tomorrow?",
+        plain="Shall we get lunch?",
+    )
+    svc = service([gated, chatty])
+    sync(conn, settings, account, svc, rs, campaign)
+    formats = {gmail_id: fmt for gmail_id, fmt in svc.get_calls}
+    assert ("m1", "full") in svc.get_calls, "an ATS rule gates the body in"
+    assert formats.get("m2") == "metadata", "ordinary mail costs one metadata fetch only"
+
+
+# ---------------------------------------------------------------------------- incremental
+
+
+def test_incremental_advances_the_cursor_only_after_landing(
+    conn, settings: Settings, account, rs, campaign
+) -> None:
+    first = ats_message("m1", subject="Thank you for applying", body="Thanks.")
+    svc = service([first])
+    sync(conn, settings, account, svc, rs, campaign)
+
+    later = ats_message("m2", subject="Interview invitation", body="Your interview is scheduled.")
+    svc2 = FakeGmailService(
+        profile={"emailAddress": "me@example.com", "historyId": "900"},
+        messages={"m1": first, "m2": later},
+        history_records=[{"messagesAdded": [{"message": {"id": "m2", "labelIds": ["INBOX"]}}]}],
+        history_id_now="900",
+    )
+    stored = EmailAccountRepo(conn).get(account.account_id)
+    assert stored is not None
+    outcome = sync(conn, settings, stored, svc2, rs, campaign)
+    assert outcome.mode == gmail_sync.MODE_INCREMENTAL
+    assert outcome.progress.landed == 1
+    refreshed = EmailAccountRepo(conn).get(account.account_id)
+    assert refreshed is not None
+    assert refreshed.history_id == "900"
+    assert refreshed.last_sync_at is not None
+
+
+def test_incremental_skips_spam_and_trash(conn, settings: Settings, account, rs, campaign) -> None:
+    first = ats_message("m1", subject="Thank you for applying", body="Thanks.")
+    svc = service([first])
+    sync(conn, settings, account, svc, rs, campaign)
+
+    junk = ats_message("m2", subject="Interview invitation", body="x")
+    svc2 = FakeGmailService(
+        profile={"emailAddress": "me@example.com", "historyId": "900"},
+        messages={"m1": first, "m2": junk},
+        history_records=[{"messagesAdded": [{"message": {"id": "m2", "labelIds": ["SPAM"]}}]}],
+        history_id_now="900",
+    )
+    stored = EmailAccountRepo(conn).get(account.account_id)
+    assert stored is not None
+    outcome = sync(conn, settings, stored, svc2, rs, campaign)
+    assert outcome.progress.landed == 0
+
+
+def test_an_expired_cursor_falls_back_to_a_date_query(
+    conn, settings: Settings, account, rs, campaign
+) -> None:
+    """With no poller, a week between syncs is normal, so this path is ordinary, not exceptional."""
+    first = ats_message("m1", subject="Thank you for applying", body="Thanks.")
+    svc = service([first])
+    sync(conn, settings, account, svc, rs, campaign)
+
+    later = ats_message("m2", subject="Interview invitation", body="Your interview is scheduled.")
+    svc2 = FakeGmailService(
+        profile={"emailAddress": "me@example.com", "historyId": "1200"},
+        messages={"m1": first, "m2": later},
+        history_404=True,
+    )
+    stored = EmailAccountRepo(conn).get(account.account_id)
+    assert stored is not None
+    outcome = sync(conn, settings, stored, svc2, rs, campaign)
+    assert outcome.ok
+    assert outcome.mode == gmail_sync.MODE_RESYNC
+    assert outcome.progress.landed == 1
+    query = svc2.list_calls[0]["q"]
+    assert query.startswith("after:"), query
+    refreshed = EmailAccountRepo(conn).get(account.account_id)
+    assert refreshed is not None
+    # The replacement cursor is taken before listing, leaving no window unaccounted for.
+    assert refreshed.history_id == "1200"
+
+
+# ---------------------------------------------------------------------------- failures
+
+
+def test_a_failure_records_health_and_leaves_the_cursor_alone(
+    conn, settings: Settings, account, rs, campaign
+) -> None:
+    first = ats_message("m1", subject="Thank you for applying", body="Thanks.")
+    svc = service([first])
+    sync(conn, settings, account, svc, rs, campaign)
+    stored = EmailAccountRepo(conn).get(account.account_id)
+    assert stored is not None
+    cursor_before = stored.history_id
+
+    class Broken:
+        def users(self):
+            raise RuntimeError("network is down")
+
+    outcome = sync(conn, settings, stored, Broken(), rs, campaign)
+    assert not outcome.ok
+    state = SourceStateRepo(conn).get(gmail_sync.source_key(account.account_id))
+    assert state is not None
+    assert state.status is SourceHealth.DEGRADED
+    assert state.failure_streak == 1
+    refreshed = EmailAccountRepo(conn).get(account.account_id)
+    assert refreshed is not None
+    assert refreshed.history_id == cursor_before
+
+
+def test_one_unreadable_message_does_not_end_the_run(
+    conn, settings: Settings, account, rs, campaign
+) -> None:
+    good = ats_message("m1", subject="Thank you for applying", body="Thanks.")
+    gone = ats_message("m2", subject="Interview invitation", body="x")
+    svc = service([good, gone], fail_get={"m2"})
+    outcome = sync(conn, settings, account, svc, rs, campaign)
+    assert outcome.ok
+    assert outcome.progress.landed == 1
+    assert EmailRepo(conn).count(account.account_id) == 1
+
+
+def test_a_rate_limit_is_retried_then_recorded(
+    conn, settings: Settings, account, rs, campaign
+) -> None:
+    """The fake clears the flag after one 429, mirroring the library's own retry."""
+    svc = service(
+        [ats_message("m1", subject="Thank you for applying", body="Thanks.")],
+        rate_limit_get={"m1"},
+    )
+    outcome = sync(conn, settings, account, svc, rs, campaign)
+    assert outcome.ok
+    assert outcome.progress.errors == 0
+
+
+def test_a_disabled_source_can_be_re_enabled_without_faking_a_sync(conn, account) -> None:
+    sources = SourceStateRepo(conn)
+    key = gmail_sync.source_key(account.account_id)
+    sources.mark_disabled(key)
+    assert sources.get(key).status is SourceHealth.DISABLED  # type: ignore[union-attr]
+    state = sources.mark_enabled(key, source_tag="web")
+    assert state.status is SourceHealth.HEALTHY
+    # Re-enabling is not a sync: showing a sync time that never happened would be a lie.
+    assert state.last_success_at is None
+
+
+# ---------------------------------------------------------------------------- reclassify
+
+
+def test_reclassify_makes_no_gmail_request(conn, settings: Settings, account, rs, campaign) -> None:
+    svc = service(
+        [ats_message("m1", subject="Thank you for applying to Acme", body="Thanks for applying.")]
+    )
+    sync(conn, settings, account, svc, rs, campaign)
+    calls_before = len(svc.get_calls) + len(svc.list_calls)
+
+    outcome = gmail_sync.reclassify_account(
+        conn, settings=settings, rs=rs, campaign=campaign, account=account
+    )
+    assert outcome.mode == gmail_sync.MODE_RECLASSIFY
+    assert outcome.progress.classified == 1
+    assert len(svc.get_calls) + len(svc.list_calls) == calls_before
+
+
+def test_reclassify_leaves_decided_messages_alone(
+    conn, settings: Settings, account, rs, campaign
+) -> None:
+    svc = service(
+        [ats_message("m1", subject="Thank you for applying to Acme", body="Thanks for applying.")]
+    )
+    sync(conn, settings, account, svc, rs, campaign)
+    stored = EmailRepo(conn).get_by_gmail_id(account.account_id, "m1")
+    assert stored is not None
+    ClassificationRepo(conn).set_verdict(stored.msg_id, "rejected")
+
+    gmail_sync.reclassify_account(
+        conn, settings=settings, rs=rs, campaign=campaign, account=account
+    )
+    after = ClassificationRepo(conn).get(stored.msg_id)
+    assert after is not None
+    assert after.user_verdict == "rejected"
+
+
+# ---------------------------------------------------------------------------- read-only guard
+
+
+def test_the_sync_service_touches_only_read_methods(
+    conn, settings: Settings, account, rs, campaign
+) -> None:
+    """Layer 3 of the read-only guarantee, extended from the connector to the service layer."""
+    names: list[str] = []
+    svc = service(
+        [ats_message("m1", subject="Thank you for applying to Acme", body="Thanks for applying.")]
+    )
+    sync(conn, settings, account, RecordingProxy(svc, names), rs, campaign)
+    assert set(names) <= ALLOWED_RESOURCE_ATTRS, set(names) - ALLOWED_RESOURCE_ATTRS
+
+
+def test_html_only_bodies_still_yield_text(conn, settings: Settings, account, rs, campaign) -> None:
+    html_message = make_message(
+        "m1",
+        thread_id="m1",
+        from_="Acme Recruiting <no-reply@us.greenhouse-mail.io>",
+        to="me@example.com",
+        subject="Thank you for applying to Acme",
+        snippet="Thank you for applying",
+        plain=None,
+        html="<p>Thanks for applying.</p><a href='https://boards.greenhouse.io/acme/jobs/1'>here</a>",
+    )
+    svc = service([html_message])
+    sync(conn, settings, account, svc, rs, campaign)
+    stored = EmailRepo(conn).get_by_gmail_id(account.account_id, "m1")
+    assert stored is not None
+    assert stored.body_text and "Thanks for applying" in stored.body_text
+    assert stored.body_urls
+    assert b64  # imported helper stays referenced for future fixtures

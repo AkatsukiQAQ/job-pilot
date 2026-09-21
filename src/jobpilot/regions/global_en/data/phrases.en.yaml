@@ -1,4 +1,374 @@
 # Region-pack data, schema v1. Every item MUST carry verified + source_url (see stages.yaml).
-# phrases.<lang>.yaml item shape: {phrase, category, weight: float, verified, source_url}
+# phrases.<lang>.yaml item shape:
+#   {phrase, category, weight, regex: bool, core: bool, scope: subject|body|any, event_type, track_hint, verified, source_url}
+# Phrases are matched against NFKC-normalised, case-folded text, so write them lower-case.
+# category is an EmailCategory value, or one of the helper categories the classifier consumes:
+#   pass_marker      proves a pass inside an otherwise ambiguous result notice
+#   link_pending     the meeting URL is promised for later
+#   line_handoff     the company moves the conversation to a chat app
+#   forward_marker   the mail is a forward; the inner From is the real sender
+#   newsletter_marker  bulk-mail wording, used together with the List-Unsubscribe header
+#   deadline_marker  a due date follows; classify/extract.py reads the date after it
+#   display_name_noise  role words stripped from a sender display name before it becomes a company
+#   generic_anchor   link texts that carry no meaning, so the URL is kept in the text conversion
+# A rejection is only scored when at least one core: true phrase matched.
 version: 1
-items: []
+items:
+  # ---------------------------------------------------------------- application acknowledged
+  - phrase: 'thank you for applying'
+    category: application_ack
+    weight: 2.5
+    scope: any
+    verified: false
+    source_url: null
+  - phrase: 'thanks for applying'
+    category: application_ack
+    weight: 2.5
+    scope: any
+    verified: false
+    source_url: null
+  - phrase: 'we(''ve| have) received your application'
+    category: application_ack
+    weight: 2.5
+    regex: true
+    scope: any
+    verified: false
+    source_url: null
+  - phrase: 'your application (was|has been) (sent|submitted|received)'
+    category: application_ack
+    weight: 2.5
+    regex: true
+    scope: any
+    verified: true
+    source_url: https://learn.microsoft.com/en-gb/linkedin/talent/apply-connect/sync-job-application-feedback
+  - phrase: 'application received'
+    category: application_ack
+    weight: 2.0
+    scope: subject
+    verified: false
+    source_url: null
+
+  # ---------------------------------------------------------------- viewed
+  - phrase: 'your application was viewed'
+    category: viewed
+    weight: 2.5
+    scope: any
+    verified: true
+    source_url: https://www.linkedin.com/help/linkedin/answer/a508716
+  - phrase: 'downloaded your resume'
+    category: viewed
+    weight: 2.5
+    scope: any
+    verified: true
+    source_url: https://www.linkedin.com/help/linkedin/answer/a508716
+
+  # ---------------------------------------------------------------- assessment
+  - phrase: '(online|technical) assessment'
+    category: assessment_invite
+    weight: 2.5
+    regex: true
+    scope: any
+    verified: false
+    source_url: null
+  - phrase: 'coding (challenge|test|exercise)'
+    category: assessment_invite
+    weight: 2.5
+    regex: true
+    scope: any
+    verified: false
+    source_url: null
+  - phrase: 'take-home'
+    category: assessment_invite
+    weight: 2.0
+    scope: any
+    verified: false
+    source_url: null
+  - phrase: 'invitation to complete'
+    category: assessment_invite
+    weight: 2.0
+    scope: any
+    verified: false
+    source_url: null
+
+  # ---------------------------------------------------------------- scheduling vs confirmed interview
+  - phrase: '(please )?(select|choose|pick) a time'
+    category: scheduling_request
+    weight: 2.5
+    regex: true
+    scope: any
+    verified: false
+    source_url: null
+  - phrase: 'self-schedule'
+    category: scheduling_request
+    weight: 2.5
+    scope: any
+    verified: false
+    source_url: null
+  - phrase: 'let us know your availability'
+    category: scheduling_request
+    weight: 2.5
+    scope: any
+    verified: false
+    source_url: null
+  - phrase: 'book a time'
+    category: scheduling_request
+    weight: 2.0
+    scope: any
+    verified: false
+    source_url: null
+  - phrase: '(interview|phone screen) (invitation|confirmation)'
+    category: interview_confirmed
+    weight: 2.5
+    regex: true
+    scope: any
+    verified: false
+    source_url: null
+  - phrase: 'your interview is scheduled'
+    category: interview_confirmed
+    weight: 2.5
+    scope: any
+    verified: false
+    source_url: null
+  - phrase: 'final (round|interview)'
+    category: interview_confirmed
+    weight: 2.0
+    regex: true
+    scope: any
+    event_type: final_interview
+    verified: false
+    source_url: null
+
+  # ---------------------------------------------------------------- outcome
+  - phrase: 'update on your application'
+    category: result_notice
+    weight: 2.0
+    scope: subject
+    verified: false
+    source_url: null
+  - phrase: 'regret to inform'
+    category: rejection
+    weight: 3.0
+    core: true
+    scope: body
+    verified: false
+    source_url: null
+  - phrase: 'not (be )?(moving|move) forward'
+    category: rejection
+    weight: 3.0
+    regex: true
+    core: true
+    scope: body
+    verified: false
+    source_url: null
+  - phrase: 'other (candidates|applicants) whose'
+    category: rejection
+    weight: 3.0
+    regex: true
+    core: true
+    scope: body
+    verified: false
+    source_url: null
+  - phrase: 'no longer (under consideration|being considered)'
+    category: rejection
+    weight: 3.0
+    regex: true
+    core: true
+    scope: body
+    verified: false
+    source_url: null
+  - phrase: 'unfortunately'
+    category: rejection
+    weight: 1.5
+    core: true
+    scope: body
+    verified: false
+    source_url: null
+  - phrase: 'we are pleased to offer'
+    category: offer
+    weight: 3.0
+    scope: any
+    verified: false
+    source_url: null
+  - phrase: 'offer (letter|of employment)'
+    category: offer
+    weight: 3.0
+    regex: true
+    scope: any
+    verified: false
+    source_url: null
+
+  # ---------------------------------------------------------------- outreach and bulk mail
+  - phrase: '(reaching out|came across your (profile|background))'
+    category: outreach
+    weight: 1.5
+    regex: true
+    scope: body
+    verified: false
+    source_url: null
+  - phrase: 'inmail'
+    category: outreach
+    weight: 1.5
+    scope: any
+    verified: false
+    source_url: null
+  - phrase: 'internship'
+    category: other
+    weight: 0.0
+    scope: any
+    track_hint: intern
+    verified: false
+    source_url: null
+
+  # ---------------------------------------------------------------- helper categories
+  - phrase: 'moving forward with'
+    category: pass_marker
+    weight: 1.0
+    scope: body
+    verified: false
+    source_url: null
+  - phrase: '(next|the following) (step|stage|round)'
+    category: pass_marker
+    weight: 1.0
+    regex: true
+    scope: body
+    verified: false
+    source_url: null
+  - phrase: '(link|invite|invitation) will (be sent|follow)'
+    category: link_pending
+    weight: 1.0
+    regex: true
+    scope: body
+    verified: false
+    source_url: null
+  - phrase: 'we will share the (link|details)'
+    category: link_pending
+    weight: 1.0
+    regex: true
+    scope: body
+    verified: false
+    source_url: null
+  - phrase: '^(fwd?|fw)\s*:'
+    category: forward_marker
+    weight: 1.0
+    regex: true
+    scope: subject
+    verified: false
+    source_url: null
+  - phrase: '-----\s*original message\s*-----'
+    category: forward_marker
+    weight: 1.0
+    regex: true
+    scope: body
+    verified: false
+    source_url: null
+  - phrase: '(job alert|weekly digest|recommended for you|new jobs for you)'
+    category: newsletter_marker
+    weight: 1.0
+    regex: true
+    scope: any
+    verified: false
+    source_url: null
+  - phrase: 'unsubscribe'
+    category: newsletter_marker
+    weight: 1.0
+    scope: body
+    verified: false
+    source_url: null
+  - phrase: '(due|complete|respond|reply) by'
+    category: deadline_marker
+    weight: 1.0
+    regex: true
+    scope: body
+    verified: false
+    source_url: null
+  - phrase: 'deadline'
+    category: deadline_marker
+    weight: 1.0
+    scope: body
+    verified: false
+    source_url: null
+  - phrase: '(recruit(ing|ment)?( team)?|talent acquisition|careers|hr|people team|hiring team)'
+    category: display_name_noise
+    weight: 1.0
+    regex: true
+    scope: any
+    verified: false
+    source_url: null
+  - phrase: 'here'
+    category: generic_anchor
+    weight: 1.0
+    scope: any
+    verified: false
+    source_url: null
+  - phrase: 'click here'
+    category: generic_anchor
+    weight: 1.0
+    scope: any
+    verified: false
+    source_url: null
+  - phrase: 'view'
+    category: generic_anchor
+    weight: 1.0
+    scope: any
+    verified: false
+    source_url: null
+  - phrase: 'open'
+    category: generic_anchor
+    weight: 1.0
+    scope: any
+    verified: false
+    source_url: null
+  - phrase: 'join'
+    category: generic_anchor
+    weight: 1.0
+    scope: any
+    verified: false
+    source_url: null
+  - phrase: 'apply'
+    category: generic_anchor
+    weight: 1.0
+    scope: any
+    verified: false
+    source_url: null
+  - phrase: 'details'
+    category: generic_anchor
+    weight: 1.0
+    scope: any
+    verified: false
+    source_url: null
+  - phrase: 'link'
+    category: generic_anchor
+    weight: 1.0
+    scope: any
+    verified: false
+    source_url: null
+  - phrase: 'read more'
+    category: generic_anchor
+    weight: 1.0
+    scope: any
+    verified: false
+    source_url: null
+
+  # Date shapes classify/extract.py reads near a deadline_marker hit. Named groups: y year
+  # (optional), m month number, d day, mon month name. Text is NFKC-folded before matching.
+  - phrase: '(?P<y>\d{4})[/-](?P<m>\d{1,2})[/-](?P<d>\d{1,2})'
+    category: date_pattern
+    weight: 0.0
+    regex: true
+    scope: body
+    verified: false
+    source_url: null
+  - phrase: '(?<![\d/])(?P<m>\d{1,2})/(?P<d>\d{1,2})(?:/(?P<y>\d{2,4}))?(?![\d/])'
+    category: date_pattern
+    weight: 0.0
+    regex: true
+    scope: body
+    verified: false
+    source_url: null
+  - phrase: '(?P<mon>jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(?P<d>\d{1,2})(?:\w{0,2})?(?:,?\s*(?P<y>\d{4}))?'
+    category: date_pattern
+    weight: 0.0
+    regex: true
+    scope: body
+    verified: false
+    source_url: null

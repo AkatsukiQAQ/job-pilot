@@ -1,6 +1,19 @@
 # Region-pack data, schema v1. Every item MUST carry verified + source_url (see stages.yaml).
 # company_suffixes.yaml item shape: {token, position: prefix|suffix|any, lang, verified, source_url}
-# Legal-form tokens stripped when normalising company names (matched after NFKC + casefold).
-# Filled in Phase 1 slice 3.
+# Legal-form tokens stripped when normalising company names (matched after NFKC + casefold), so
+# 「株式会社Acme」「Acme株式会社」「Acme Inc.」 all collapse to the same name_norm.
+# Tokens are written in their NFKC form: ㈱ normalises to (株), so that is the stored token.
+# These are ordinary legal-form abbreviations rather than vendor or platform claims, so no public
+# page asserts them: every item is verified: false with a null source.
 version: 1
-items: []
+items:
+  - {token: 株式会社, position: any, lang: ja, verified: false, source_url: null}
+  - {token: (株), position: any, lang: ja, verified: false, source_url: null}
+  - {token: 有限会社, position: any, lang: ja, verified: false, source_url: null}
+  - {token: (有), position: any, lang: ja, verified: false, source_url: null}
+  - {token: 合同会社, position: any, lang: ja, verified: false, source_url: null}
+  - {token: 合資会社, position: any, lang: ja, verified: false, source_url: null}
+  - {token: 合名会社, position: any, lang: ja, verified: false, source_url: null}
+  - {token: 一般社団法人, position: prefix, lang: ja, verified: false, source_url: null}
+  - {token: 公益財団法人, position: prefix, lang: ja, verified: false, source_url: null}
+  - {token: 独立行政法人, position: prefix, lang: ja, verified: false, source_url: null}

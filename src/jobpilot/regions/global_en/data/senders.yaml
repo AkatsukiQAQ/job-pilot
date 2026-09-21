@@ -3,5 +3,160 @@
 # JOBPILOT_DATA_DIR/rules/user_senders.yaml, never in this repository.
 # senders.yaml item shape:
 #   {rule_id, from_pattern: <regex>|null, subject_pattern: <regex>|null, platform, category, gate: bool, verified, source_url}
+# from_pattern is matched (re.search, case-insensitive) against the casefolded address of the
+# header named by `header`. category 'unknown' = the platform is identified but the stage is not;
+# the phrase tier decides. relay: true = one sender carries many companies, so the company must
+# never be derived from the sender domain.
 version: 1
-items: []
+items:
+  # ---------------------------------------------------------------- ATS vendors
+  - rule_id: greenhouse_from
+    from_pattern: '^no-reply@((us|eu|anz)\.)?greenhouse(-mail)?\.io$'
+    platform: greenhouse
+    category: unknown
+    gate: true
+    company_from: display_name
+    verified: true
+    source_url: https://support.greenhouse.io/hc/en-us/articles/17675865619099-Greenhouse-Recruiting-no-reply-email-addresses
+
+  - rule_id: lever_from
+    from_pattern: '@hire\.lever\.co$'
+    platform: lever
+    category: unknown
+    gate: true
+    company_from: display_name
+    verified: false  # help centre is client-rendered; confirm the local-part from a real header
+    source_url: https://lever-old.zendesk.com/hc/en-us/articles/360000041903-Managing-failed-emails
+
+  - rule_id: ashby_from
+    from_pattern: '@ashbyhq\.com$'
+    platform: ashby
+    category: unknown
+    gate: true
+    company_from: display_name
+    verified: true
+    source_url: https://docs.ashbyhq.com/email-domain-setup
+
+  - rule_id: workday_from
+    from_pattern: '^(?P<tenant>[a-z0-9][a-z0-9-]*)@myworkday\.com$'
+    platform: workday
+    category: unknown
+    gate: true
+    company_from: local_part
+    verified: true
+    source_url: https://jobs.parexel.com/en/faqs
+
+  - rule_id: smartrecruiters_from
+    from_pattern: '@smartrecruiters\.com$'
+    platform: smartrecruiters
+    category: unknown
+    gate: true
+    company_from: display_name
+    verified: true
+    source_url: https://www.smartrecruiterscareers.com/recruitment-fraud-information
+
+  - rule_id: workable_from
+    from_pattern: '@([a-z0-9-]+\.)?workablemail\.com$'
+    platform: workable
+    category: unknown
+    gate: true
+    company_from: display_name
+    verified: true
+    source_url: https://help.workable.com/hc/en-us/search?query=workablemail
+
+  # ---------------------------------------------------------------- assessment vendors
+  - rule_id: hirevue_from
+    from_pattern: '@hirevue\.com$'
+    platform: hirevue
+    category: assessment_invite
+    gate: true
+    company_from: display_name
+    verified: false  # domain confirmed by a fraud-warning page; exact local-part unconfirmed
+    source_url: https://careers.rtx.com/global/en/recruitment-fraud
+
+  - rule_id: hackerrank_from
+    from_pattern: '@hackerrank\.com$'
+    platform: hackerrank
+    category: assessment_invite
+    gate: true
+    company_from: display_name
+    verified: true
+    source_url: https://support.hackerrank.com/articles/1258426835-best-practices-for-email-delivery-and-bounce-management
+
+  # ---------------------------------------------------------------- scheduling / meetings
+  - rule_id: calendly_from
+    from_pattern: '@calendly\.com$'
+    platform: calendly
+    category: unknown
+    gate: true
+    company_from: display_name
+    verified: true
+    source_url: https://calendly.com/help/calendly-scheduling-notifications
+
+  # Calendar invitations keep the organiser in From: and the platform in Sender:.
+  - rule_id: gcal_invite_sender
+    from_pattern: '^calendar-notification@google\.com$'
+    header: sender
+    platform: google_calendar
+    category: unknown
+    gate: true
+    company_from: none
+    verified: true
+    source_url: https://support.google.com/a/answer/14957193
+
+  - rule_id: zoom_system_from
+    from_pattern: '@zoom\.us$'
+    platform: zoom
+    category: system
+    gate: false
+    verified: true
+    source_url: https://support.zoom.com/hc/ja/article?id=zm_kb&sysparm_article=KB0060118
+
+  # ---------------------------------------------------------------- job boards (relays)
+  - rule_id: linkedin_jobs_from
+    from_pattern: '^jobs-noreply@linkedin\.com$'
+    platform: linkedin
+    category: unknown
+    gate: true
+    relay: true
+    company_from: subject
+    verified: false  # widely observed, absent from LinkedIn Help; confirm from a real header
+    source_url: https://www.linkedin.com/help/linkedin/answer/a1339266
+
+  - rule_id: linkedin_messages_from
+    from_pattern: '^(messages|inmail-hit-reply)-?noreply@linkedin\.com$'
+    platform: linkedin
+    category: outreach
+    gate: true
+    relay: true
+    company_from: subject
+    verified: false
+    source_url: https://www.linkedin.com/help/linkedin/answer/a1339266
+
+  - rule_id: linkedin_alerts_from
+    from_pattern: '^(jobalerts-noreply|jobs-listings)@linkedin\.com$'
+    platform: linkedin
+    category: newsletter
+    gate: false
+    relay: true
+    verified: false
+    source_url: https://www.linkedin.com/help/linkedin/answer/a511279
+
+  - rule_id: linkedin_marketing_from
+    from_pattern: '@e[a-z]?\.linkedin\.com$'
+    platform: linkedin
+    category: newsletter
+    gate: false
+    relay: true
+    verified: false
+    source_url: https://www.linkedin.com/help/linkedin/answer/a523272
+
+  - rule_id: indeed_apply_from
+    from_pattern: '^indeedapply@indeed\.com$'
+    platform: indeed
+    category: application_ack
+    gate: true
+    relay: true
+    company_from: subject
+    verified: true
+    source_url: https://www.indeed.com/help/job-seekers/articles/204652920-applying-for-a-job-on-indeed

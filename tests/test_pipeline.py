@@ -1,0 +1,615 @@
+"""The per-message pipeline: classify, resolve, attach, and never overstate confidence."""
+
+from __future__ import annotations
+
+import sqlite3
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from jobpilot.classify.rules import load_rules, rule_rows
+from jobpilot.domain import (
+    AliasKind,
+    ApplicationCreate,
+    ApplicationStatus,
+    Campaign,
+    CampaignCreate,
+    CampaignKind,
+    CompanyCreate,
+    EmailCategory,
+    EmailMessage,
+    EmailMessageCreate,
+    EventType,
+    Origin,
+    ReviewReason,
+    Track,
+)
+from jobpilot.services import pipeline, resolve, status
+from jobpilot.store.repo import (
+    ApplicationRepo,
+    CampaignRepo,
+    ClassificationRepo,
+    CompanyRepo,
+    EmailAccountRepo,
+    EmailRepo,
+    EventRepo,
+    RuleRepo,
+)
+from tests.fakes.mails import corpus, make_record
+
+
+@pytest.fixture
+def rs(conn: sqlite3.Connection, tmp_path: Path):
+    """Compiled rules, mirrored into classification_rule exactly as a real run does.
+
+    rule_stat carries a foreign key to that table, so skipping the mirror here would make the
+    tests diverge from production on the first rule_stat write.
+    """
+    compiled = load_rules("japan", tmp_path)
+    RuleRepo(conn).sync(rule_rows(compiled))
+    return compiled
+
+
+@pytest.fixture(autouse=True)
+def account(conn: sqlite3.Connection):
+    """email_message.account_id is a foreign key, so every stored message needs a mailbox."""
+    return EmailAccountRepo(conn).add("me@example.com", token_ref="acct-test")
+
+
+@pytest.fixture
+def campaign(conn: sqlite3.Connection) -> Campaign:
+    return CampaignRepo(conn).add(
+        CampaignCreate(name="Cycle A", kind=CampaignKind.NEWGRAD, region_pack="japan")
+    )
+
+
+def store(conn: sqlite3.Connection, record: EmailMessageCreate) -> EmailMessage:
+    msg_id, _ = EmailRepo(conn).upsert(record)
+    stored = EmailRepo(conn).get(msg_id)
+    assert stored is not None
+    return stored
+
+
+def run(conn, rs, campaign, record, **kwargs) -> pipeline.ProcessResult:
+    return pipeline.process_message(
+        conn,
+        rs=rs,
+        message=store(conn, record),
+        campaign=campaign,
+        own_addresses=frozenset({"me@example.com"}),
+        **kwargs,
+    )
+
+
+def counts(conn: sqlite3.Connection) -> tuple[int, int]:
+    apps = conn.execute("SELECT COUNT(*) FROM application").fetchone()[0]
+    events = conn.execute("SELECT COUNT(*) FROM application_event").fetchone()[0]
+    return int(apps), int(events)
+
+
+# ---------------------------------------------------------------------------- classification
+
+
+def test_corpus_is_classified_correctly(conn: sqlite3.Connection, rs, campaign) -> None:
+    """Every fixture message must land on its expected category and event.
+
+    The step's real bar is 27 of 30 messages from the author's own inbox. This corpus is
+    synthetic and written against the packs, so anything less than all of it means a rule
+    regressed rather than that reality is messy.
+    """
+    wrong: list[str] = []
+    for case in corpus():
+        message = store(conn, case.record)
+        create, _ = pipeline.classify_message(
+            rs, message, own_addresses=frozenset({"me@example.com"})
+        )
+        if create.category != case.category:
+            wrong.append(f"{case.name}: {create.category} != {case.category}")
+        elif case.event_type is not None and create.event_type != case.event_type:
+            wrong.append(f"{case.name}: event {create.event_type} != {case.event_type}")
+    assert wrong == []
+
+
+def test_corpus_extras_land_where_expected(conn: sqlite3.Connection, rs) -> None:
+    by_name = {c.name: c for c in corpus()}
+    for name, check in [
+        ("ashby_interview", lambda c: c.meeting_url is not None),
+        ("ja_interview_invite", lambda c: c.meeting_link_pending is True),
+        ("ja_web_test", lambda c: c.deadline_iso is not None),
+        ("ja_offer_docs", lambda c: c.deadline_iso is not None),
+        ("ja_relay_scout", lambda c: c.company == "Nimbus Labs"),
+        ("self_sent", lambda c: c.is_job_related is False),
+    ]:
+        case = by_name[name]
+        create, _ = pipeline.classify_message(
+            rs, store(conn, case.record), own_addresses=frozenset({"me@example.com"})
+        )
+        assert check(create), f"{name}: {create!r}"
+
+
+def test_a_verified_vendor_template_never_becomes_newsletter(conn: sqlite3.Connection, rs) -> None:
+    """An ATS mail no phrase covers yet must reach the review queue, not the bin."""
+    record = make_record(
+        "gh-unknown",
+        from_addr="no-reply@us.greenhouse-mail.io",
+        from_name="Acme",
+        subject="A template nobody has written a phrase for",
+        body="Some wording the packs do not know yet.",
+        list_unsubscribe=True,
+    )
+    create, _ = pipeline.classify_message(rs, store(conn, record))
+    assert create.category != EmailCategory.NEWSLETTER
+
+
+def test_bulk_mail_from_an_unknown_sender_is_newsletter(conn: sqlite3.Connection, rs) -> None:
+    record = make_record(
+        "bulk1",
+        from_addr="news@unknown-vendor.example",
+        from_name="Some Newsletter",
+        subject="Weekly digest",
+        body="Recommended for you. Unsubscribe any time.",
+        list_unsubscribe=True,
+    )
+    create, _ = pipeline.classify_message(rs, store(conn, record))
+    assert create.category == EmailCategory.NEWSLETTER
+    assert create.is_job_related is False
+
+
+def test_an_unverified_platform_rule_cannot_reach_the_auto_apply_bar(
+    conn: sqlite3.Connection, rs, campaign
+) -> None:
+    """regions/base.py: unverified items may propose, never auto-apply.
+
+    The gate is the sender rule, which makes a checkable claim about a vendor address. The
+    wording that scored the category is beside the point here.
+    """
+    record = make_record(
+        "unver1",
+        from_addr="jobs-noreply@linkedin.com",  # this sender rule is verified: false
+        from_name="LinkedIn",
+        subject="Your application was sent to Acme",
+        body="Your application was sent to Acme.",
+    )
+    create, _ = pipeline.classify_message(rs, store(conn, record), review_threshold=0.7)
+    assert create.confidence < 0.7
+    assert create.review_reason is ReviewReason.UNVERIFIED_RULE
+
+
+def test_a_verified_platform_rule_carries_unverified_wording(conn: sqlite3.Connection, rs) -> None:
+    """Plain English wording has no citable source, so gating on it would stall the whole step."""
+    record = make_record(
+        "ver1",
+        from_addr="no-reply@us.greenhouse-mail.io",  # this sender rule is verified: true
+        from_name="Acme",
+        subject="Thank you for applying to Acme",
+        body="Thanks for applying.",
+    )
+    create, _ = pipeline.classify_message(rs, store(conn, record), review_threshold=0.7)
+    assert create.confidence >= 0.7
+    assert create.needs_review is False
+
+
+def test_a_demoted_rule_is_capped_too(conn: sqlite3.Connection, rs) -> None:
+    """A rule the user keeps correcting stops auto-applying, without any YAML edit."""
+    record = make_record(
+        "demote1",
+        from_addr="no-reply@us.greenhouse-mail.io",
+        from_name="Acme",
+        subject="Thank you for applying to Acme",
+        body="Thanks for applying.",
+    )
+    good, _ = pipeline.classify_message(rs, store(conn, record))
+    assert good.confidence >= 0.7
+    demoted, _ = pipeline.classify_message(
+        rs, store(conn, record), demoted=frozenset({"global_en:greenhouse_from"})
+    )
+    assert demoted.confidence < 0.7
+    assert demoted.review_reason is ReviewReason.UNVERIFIED_RULE
+
+
+def test_ambiguous_result_notice_waits_for_a_human(conn: sqlite3.Connection, rs) -> None:
+    record = make_record(
+        "amb1",
+        from_addr="acme@snar.jp",
+        subject="選考結果のご連絡",
+        body="選考結果をお知らせします。",
+        language="ja",
+    )
+    create, _ = pipeline.classify_message(rs, store(conn, record), review_threshold=0.7)
+    assert create.category == EmailCategory.RESULT_NOTICE
+    assert create.confidence < 0.7
+
+
+# ---------------------------------------------------------------------------- persistence
+
+
+def test_an_application_and_event_are_created(conn: sqlite3.Connection, rs, campaign) -> None:
+    record = make_record(
+        "new1",
+        from_addr="acme@snar.jp",
+        from_name="Acme 採用担当",
+        subject="【Acme】エントリー受付完了のお知らせ",
+        body="エントリーを受け付けました。",
+        language="ja",
+    )
+    result = run(conn, rs, campaign, record)
+    assert result.created_application and result.created_event
+    assert result.application_id is not None
+    app = ApplicationRepo(conn).get(result.application_id)
+    assert app is not None
+    assert app.origin is Origin.AUTO
+    assert app.channel == "gmail"  # never the ATS name; that is what `ats` is for
+    assert app.auto_status is ApplicationStatus.PREPARING
+
+
+def test_reprocessing_the_same_message_changes_nothing(
+    conn: sqlite3.Connection, rs, campaign
+) -> None:
+    record = make_record(
+        "idem1",
+        from_addr="acme@snar.jp",
+        from_name="Acme 採用担当",
+        subject="一次面接のご案内",
+        body="日時: 9月20日 14:00",
+        language="ja",
+    )
+    run(conn, rs, campaign, record)
+    before = counts(conn)
+    run(conn, rs, campaign, record)
+    run(conn, rs, campaign, record)
+    assert counts(conn) == before
+
+
+def test_a_pending_event_moves_nothing(conn: sqlite3.Connection, rs, campaign) -> None:
+    """The load-bearing rule: a low-confidence guess is recorded but derives no state."""
+    company = CompanyRepo(conn).add(CompanyCreate(name="Acme", name_norm="acme"))
+    app = ApplicationRepo(conn).add(
+        ApplicationCreate(
+            campaign_id=campaign.campaign_id,
+            company_id=company.company_id,
+            track=Track.NEWGRAD,
+            origin=Origin.MANUAL,
+        )
+    )
+    record = make_record(
+        "pend1",
+        from_addr="acme@snar.jp",
+        from_name="Acme 採用担当",
+        subject="【Acme】エントリー受付完了のお知らせ",
+        body="エントリーを受け付けました。",
+        language="ja",
+    )
+    # Demoting the sender rule is the same code path an unverified rule takes: the confidence
+    # is capped below the threshold, so the event lands but stays pending.
+    result = run(conn, rs, campaign, record, demoted=frozenset({"japan:sonar_from"}))
+    assert result.event_id is not None, "the event is still written, with a review tag"
+    after = ApplicationRepo(conn).get(app.application_id)
+    assert after is not None
+    assert after.auto_status is ApplicationStatus.UNRECORDED
+    assert after.last_event_at is None
+    assert after.applied_at is None
+    assert status.is_ghosted(after, datetime.now(UTC)) is False
+
+    # Accepting it releases the event to the status engine.
+    EventRepo(conn).confirm(result.event_id)
+    released = status.recompute(conn, app.application_id)
+    assert released.auto_status is ApplicationStatus.PREPARING
+    assert released.last_event_at is not None
+
+
+def test_an_existing_application_is_reused_whatever_role_it_records(
+    conn: sqlite3.Connection, rs, campaign
+) -> None:
+    """A hand-entered row names a role; mail usually does not. Exact role matching would split."""
+    company = CompanyRepo(conn).add(CompanyCreate(name="Acme", name_norm="acme"))
+    existing = ApplicationRepo(conn).add(
+        ApplicationCreate(
+            campaign_id=campaign.campaign_id,
+            company_id=company.company_id,
+            track=Track.NEWGRAD,
+            role="Machine Learning Engineer",
+            role_norm="machine learning engineer",
+            origin=Origin.MANUAL,
+        )
+    )
+    record = make_record(
+        "reuse1",
+        from_addr="acme@snar.jp",
+        from_name="Acme 採用担当",
+        subject="一次面接のご案内",
+        body="日時: 9月20日 14:00",
+        language="ja",
+    )
+    result = run(conn, rs, campaign, record)
+    assert result.application_id == existing.application_id
+    assert result.created_application is False
+    assert counts(conn)[0] == 1
+
+
+def test_two_applications_for_one_company_go_to_review(
+    conn: sqlite3.Connection, rs, campaign
+) -> None:
+    company = CompanyRepo(conn).add(CompanyCreate(name="Acme", name_norm="acme"))
+    for role in ("Role A", "Role B"):
+        ApplicationRepo(conn).add(
+            ApplicationCreate(
+                campaign_id=campaign.campaign_id,
+                company_id=company.company_id,
+                track=Track.NEWGRAD,
+                role=role,
+                role_norm=role.casefold(),
+                origin=Origin.MANUAL,
+            )
+        )
+    record = make_record(
+        "multi1",
+        from_addr="acme@snar.jp",
+        from_name="Acme 採用担当",
+        subject="一次面接のご案内",
+        body="日時: 9月20日 14:00",
+        language="ja",
+    )
+    result = run(conn, rs, campaign, record)
+    assert result.needs_review is True
+    assert counts(conn)[1] == 0, "an ambiguous match writes no event"
+    stored = ClassificationRepo(conn).get(result.msg_id)
+    assert stored is not None
+    assert stored.review_reason is ReviewReason.AMBIGUOUS_COMPANY
+    assert stored.candidates
+
+
+def test_an_unknown_company_writes_only_a_classification(
+    conn: sqlite3.Connection, rs, campaign
+) -> None:
+    record = make_record(
+        "unknown1",
+        from_addr="no-reply@us.greenhouse-mail.io",
+        from_name=None,
+        subject="Thank you for applying",
+        body="Thanks for applying.",
+    )
+    result = run(conn, rs, campaign, record)
+    assert counts(conn) == (0, 0)
+    assert result.needs_review is True
+    stored = ClassificationRepo(conn).get(result.msg_id)
+    assert stored is not None
+    assert stored.review_reason is ReviewReason.UNKNOWN_COMPANY
+
+
+def test_current_employer_mail_creates_nothing(conn: sqlite3.Connection, rs, campaign) -> None:
+    company = CompanyRepo(conn).add(
+        CompanyCreate(name="Acme", name_norm="acme", is_current_employer=True)
+    )
+    CompanyRepo(conn).add_alias(AliasKind.DOMAIN, "acme.example", company.company_id, source="user")
+    record = make_record(
+        "employer1",
+        from_addr="hr@acme.example",
+        from_name="Acme",
+        subject="Interview invitation",
+        body="Your interview is scheduled.",
+    )
+    result = run(conn, rs, campaign, record)
+    assert counts(conn) == (0, 0)
+    stored = ClassificationRepo(conn).get(result.msg_id)
+    assert stored is not None
+    assert stored.review_reason is ReviewReason.CURRENT_EMPLOYER
+
+
+def test_thread_stickiness_keeps_a_reply_on_its_application(
+    conn: sqlite3.Connection, rs, campaign
+) -> None:
+    first = make_record(
+        "thread1",
+        thread_id="t1",
+        from_addr="acme@snar.jp",
+        from_name="Acme 採用担当",
+        subject="【Acme】エントリー受付完了のお知らせ",
+        body="エントリーを受け付けました。",
+        language="ja",
+    )
+    opened = run(conn, rs, campaign, first)
+    # A reply whose own wording names no company at all still belongs to the same process.
+    reply = make_record(
+        "thread2",
+        thread_id="t1",
+        from_addr="acme@snar.jp",
+        from_name=None,
+        subject="一次面接のご案内",
+        body="日時: 9月20日 14:00",
+        day=1,
+        language="ja",
+    )
+    followed = run(conn, rs, campaign, reply)
+    assert followed.application_id == opened.application_id
+    assert counts(conn)[0] == 1
+
+
+def test_a_decided_message_is_left_alone(conn: sqlite3.Connection, rs, campaign) -> None:
+    record = make_record(
+        "decided1",
+        from_addr="acme@snar.jp",
+        from_name="Acme 採用担当",
+        subject="一次面接のご案内",
+        body="日時: 9月20日 14:00",
+        language="ja",
+    )
+    first = run(conn, rs, campaign, record)
+    ClassificationRepo(conn).set_verdict(first.msg_id, "rejected")
+    again = run(conn, rs, campaign, record)
+    assert again.skipped is True
+    stored = ClassificationRepo(conn).get(first.msg_id)
+    assert stored is not None
+    assert stored.user_verdict == "rejected"
+
+
+def test_a_deadline_narrows_but_never_widens(conn: sqlite3.Connection, rs, campaign) -> None:
+    record = make_record(
+        "deadline1",
+        from_addr="acme@snar.jp",
+        from_name="Acme 採用担当",
+        subject="適性検査受検のご案内",
+        body="受検期限は 9月20日 です。",
+        language="ja",
+    )
+    result = run(conn, rs, campaign, record)
+    assert result.application_id is not None
+    app = ApplicationRepo(conn).get(result.application_id)
+    assert app is not None and app.deadline_at is not None
+    first_deadline = app.deadline_at
+
+    later = make_record(
+        "deadline2",
+        thread_id="other",
+        from_addr="acme@snar.jp",
+        from_name="Acme 採用担当",
+        subject="適性検査受検のご案内",
+        body="受検期限は 10月30日 です。",
+        day=1,
+        language="ja",
+    )
+    run(conn, rs, campaign, later)
+    app2 = ApplicationRepo(conn).get(result.application_id)
+    assert app2 is not None and app2.deadline_at == first_deadline
+
+
+def test_a_portal_stub_becomes_a_to_do(conn: sqlite3.Connection, rs, campaign) -> None:
+    record = make_record(
+        "portal1",
+        from_addr="acme@snar.jp",
+        from_name="Acme 採用担当",
+        subject="マイページに新着のお知らせがあります",
+        body="詳細はマイページをご確認ください。 https://acme.snar.jp/mypage",
+        urls=["https://acme.snar.jp/mypage"],
+        language="ja",
+    )
+    result = run(conn, rs, campaign, record)
+    assert result.application_id is not None
+    app = ApplicationRepo(conn).get(result.application_id)
+    assert app is not None
+    assert app.next_action == pipeline.NEXT_ACTION_PORTAL
+    assert app.portal_url == "https://acme.snar.jp/mypage"
+
+
+def test_mail_the_user_sent_is_ignored(conn: sqlite3.Connection, rs, campaign) -> None:
+    record = make_record(
+        "sent1",
+        from_addr="me@example.com",
+        from_name="Me",
+        subject="Re: 一次面接のご案内",
+        body="承知いたしました。",
+        labels=("SENT",),
+    )
+    result = run(conn, rs, campaign, record)
+    assert counts(conn) == (0, 0)
+    assert result.category == EmailCategory.OTHER
+
+
+def test_non_process_mail_stores_only_a_classification(
+    conn: sqlite3.Connection, rs, campaign
+) -> None:
+    record = make_record(
+        "news1",
+        from_addr="jobalerts-noreply@linkedin.com",
+        from_name="LinkedIn",
+        subject="30 new jobs for you",
+        body="New jobs for you. Unsubscribe.",
+        list_unsubscribe=True,
+    )
+    result = run(conn, rs, campaign, record)
+    assert counts(conn) == (0, 0)
+    assert ClassificationRepo(conn).get(result.msg_id) is not None
+
+
+def test_aliases_learned_on_confirmation_speed_up_the_next_mail(
+    conn: sqlite3.Connection, rs, campaign
+) -> None:
+    company = CompanyRepo(conn).add(CompanyCreate(name="Acme", name_norm="acme"))
+    pipeline.learn_aliases(
+        conn, company_id=company.company_id, rs=rs, name_text="Acme Inc.", slug="sonar/acme"
+    )
+    found = resolve.resolve_company(conn, rs=rs, slug="sonar/acme")
+    assert found.company is not None
+    assert found.company.company_id == company.company_id
+
+
+def test_create_company_refuses_an_empty_key(conn: sqlite3.Connection, rs) -> None:
+    with pytest.raises(ValueError):
+        pipeline.create_company(conn, rs=rs, name="株式会社")
+
+
+def test_a_broken_message_does_not_stop_the_run(conn: sqlite3.Connection, rs, campaign) -> None:
+    """A per-message failure rolls back that message alone; the caller counts it and moves on."""
+    good = make_record(
+        "ok1",
+        from_addr="acme@snar.jp",
+        from_name="Acme 採用担当",
+        subject="一次面接のご案内",
+        body="日時: 9月20日 14:00",
+        language="ja",
+    )
+    run(conn, rs, campaign, good)
+    before = counts(conn)
+    broken = store(
+        conn,
+        make_record(
+            "broken1",
+            thread_id="broken",
+            from_addr="acme@snar.jp",
+            from_name="Acme 採用担当",
+            subject="一次面接のご案内",
+            body="日時: 9月21日 14:00",
+            day=2,
+            language="ja",
+        ),
+    )
+    with pytest.raises(sqlite3.IntegrityError):
+        pipeline.process_message(
+            conn,
+            rs=rs,
+            message=broken,
+            campaign=campaign.model_copy(update={"campaign_id": 9999}),  # violates the FK
+        )
+    assert counts(conn) == before
+
+
+def test_follow_up_window_and_ghosting_stay_independent() -> None:
+    """Both windows are measured from last_event_at; only ghosting is a display flag."""
+    assert status.FOLLOWUP_DAYS < status.GHOSTED_DAYS
+    assert timedelta(days=status.FOLLOWUP_DAYS) < timedelta(days=status.GHOSTED_DAYS)
+
+
+def test_event_summary_is_truncated_to_the_column_limit(
+    conn: sqlite3.Connection, rs, campaign
+) -> None:
+    long_subject = "一次面接のご案内 " + ("x" * 300)
+    record = make_record(
+        "long1",
+        from_addr="acme@snar.jp",
+        from_name="Acme 採用担当",
+        subject=long_subject,
+        body="日時: 9月20日 14:00",
+        language="ja",
+    )
+    result = run(conn, rs, campaign, record)
+    assert result.event_id is not None
+    event = EventRepo(conn).get(result.event_id)
+    assert event is not None and event.summary is not None
+    assert len(event.summary) <= pipeline.SUMMARY_MAX
+
+
+def test_event_source_ref_carries_the_gmail_id(conn: sqlite3.Connection, rs, campaign) -> None:
+    record = make_record(
+        "ref1",
+        from_addr="acme@snar.jp",
+        from_name="Acme 採用担当",
+        subject="一次面接のご案内",
+        body="日時: 9月20日 14:00",
+        language="ja",
+    )
+    result = run(conn, rs, campaign, record)
+    assert result.event_id is not None
+    event = EventRepo(conn).get(result.event_id)
+    assert event is not None
+    assert event.source_ref == "gmail:1:ref1"
+    assert event.event_type is EventType.INTERVIEW

@@ -1,5 +1,173 @@
 # Region-pack data, schema v1. Every item MUST carry verified + source_url (see stages.yaml).
 # Platform/vendor-level host patterns ONLY (no company tenants).
-# urls.yaml item shape: {rule_id, host_pattern: <regex>, platform, verified, source_url}
+# urls.yaml item shape: {rule_id, host_pattern: <regex>, path_pattern: <regex>|null, platform, category, gate, verified, source_url}
+# host_pattern matches the URL host; a named group (?P<company>...) in host_pattern or
+# path_pattern yields the tenant slug. platform values starting with 'meeting_' mark a live
+# meeting link, which classify/extract.py stores as the classification's meeting_url.
 version: 1
-items: []
+items:
+  # ---------------------------------------------------------------- ATS job boards
+  - rule_id: greenhouse_board_url
+    host_pattern: '^(job-)?boards\.greenhouse\.io$'
+    path_pattern: '^/(?P<company>[^/]+)/jobs/\d+'
+    platform: greenhouse
+    category: null
+    gate: true
+    verified: true
+    source_url: https://support.greenhouse.io/hc/en-us/articles/17675865619099-Greenhouse-Recruiting-no-reply-email-addresses
+
+  - rule_id: greenhouse_scheduling_url
+    host_pattern: '^app\.greenhouse\.io$'
+    path_pattern: '^/scheduling'
+    platform: greenhouse
+    category: scheduling_request
+    gate: true
+    verified: false
+    source_url: https://support.greenhouse.io/hc/en-us/articles/17675865619099-Greenhouse-Recruiting-no-reply-email-addresses
+
+  - rule_id: lever_board_url
+    host_pattern: '^jobs\.lever\.co$'
+    path_pattern: '^/(?P<company>[^/]+)/'
+    platform: lever
+    category: null
+    gate: true
+    verified: true
+    source_url: https://www.loopcv.pro/guides/lever-application-status/
+
+  - rule_id: ashby_board_url
+    host_pattern: '^jobs\.ashbyhq\.com$'
+    path_pattern: '^/(?P<company>[^/]+)/'
+    platform: ashby
+    category: null
+    gate: true
+    verified: true
+    source_url: https://docs.ashbyhq.com/email-domain-setup
+
+  - rule_id: ashby_scheduling_url
+    host_pattern: '^app\.ashbyhq\.com$'
+    path_pattern: null
+    platform: ashby
+    category: scheduling_request
+    gate: true
+    verified: false
+    source_url: https://docs.ashbyhq.com/email-domain-setup
+
+  - rule_id: workday_board_url
+    host_pattern: '^(?P<company>[a-z0-9-]+)\.wd\d+\.myworkdayjobs\.com$'
+    path_pattern: null
+    platform: workday
+    category: null
+    gate: true
+    verified: true
+    source_url: https://jobs.parexel.com/en/faqs
+
+  - rule_id: smartrecruiters_board_url
+    host_pattern: '^(jobs|careers)\.smartrecruiters\.com$'
+    path_pattern: '^/(?P<company>[^/]+)/'
+    platform: smartrecruiters
+    category: null
+    gate: true
+    verified: true
+    source_url: https://www.smartrecruiterscareers.com/recruitment-fraud-information
+
+  - rule_id: workable_board_url
+    host_pattern: '^apply\.workable\.com$'
+    path_pattern: '^/(?P<company>[^/]+)/'
+    platform: workable
+    category: null
+    gate: true
+    verified: true
+    source_url: https://help.workable.com/hc/en-us/search?query=workablemail
+
+  # ---------------------------------------------------------------- assessment vendors
+  - rule_id: hirevue_url
+    host_pattern: '^([a-z0-9-]+\.)?hirevue\.com$'
+    path_pattern: null
+    platform: hirevue
+    category: assessment_invite
+    gate: true
+    verified: false
+    source_url: https://careers.rtx.com/global/en/recruitment-fraud
+
+  - rule_id: coding_test_url
+    host_pattern: '^([a-z0-9-]+\.)?(hackerrank|codility|codesignal|coderbyte)\.com$'
+    path_pattern: null
+    platform: coding_test
+    category: assessment_invite
+    gate: true
+    verified: false  # domain-level only; no vendor page names the mail template
+    source_url: https://support.hackerrank.com/articles/1258426835-best-practices-for-email-delivery-and-bounce-management
+
+  # ---------------------------------------------------------------- schedulers
+  - rule_id: calendly_url
+    host_pattern: '^([a-z0-9-]+\.)?calendly\.com$'
+    path_pattern: null
+    platform: calendly
+    category: scheduling_request
+    gate: true
+    verified: true
+    source_url: https://calendly.com/help/calendly-scheduling-notifications
+
+  - rule_id: google_appointment_url
+    host_pattern: '^calendar\.app\.google$'
+    path_pattern: null
+    platform: google_calendar
+    category: scheduling_request
+    gate: true
+    verified: false
+    source_url: https://support.google.com/a/answer/14957193
+
+  - rule_id: youcanbookme_url
+    host_pattern: '^([a-z0-9-]+\.)?youcanbook\.me$'
+    path_pattern: null
+    platform: youcanbookme
+    category: scheduling_request
+    gate: true
+    verified: false  # listed only in a compound research bullet; confirm from a real header
+    source_url: https://docs.ashbyhq.com/email-domain-setup
+
+  # ---------------------------------------------------------------- live meeting links
+  - rule_id: zoom_meeting_url
+    host_pattern: '^([a-z0-9-]+\.)?zoom\.(us|com)$'
+    path_pattern: '^/(j|my|w|s)/'
+    platform: meeting_zoom
+    category: null
+    gate: true
+    verified: true
+    source_url: https://support.zoom.com/hc/ja/article?id=zm_kb&sysparm_article=KB0060118
+
+  - rule_id: teams_meeting_url
+    host_pattern: '^teams\.(microsoft\.com|live\.com)$'
+    path_pattern: '^/(l/meetup-join|meet)/'
+    platform: meeting_teams
+    category: null
+    gate: true
+    verified: false
+    source_url: https://support.google.com/a/answer/14957193
+
+  - rule_id: meet_meeting_url
+    host_pattern: '^meet\.google\.com$'
+    path_pattern: '^/[a-z]{3}-[a-z]{4}-[a-z]{3}'
+    platform: meeting_meet
+    category: null
+    gate: true
+    verified: true
+    source_url: https://support.google.com/a/answer/14957193
+
+  - rule_id: webex_meeting_url
+    host_pattern: '^([a-z0-9-]+\.)?webex\.com$'
+    path_pattern: null
+    platform: meeting_webex
+    category: null
+    gate: true
+    verified: false
+    source_url: https://support.google.com/a/answer/14957193
+
+  - rule_id: whereby_meeting_url
+    host_pattern: '^([a-z0-9-]+\.)?whereby\.com$'
+    path_pattern: null
+    platform: meeting_whereby
+    category: null
+    gate: true
+    verified: false
+    source_url: https://support.google.com/a/answer/14957193

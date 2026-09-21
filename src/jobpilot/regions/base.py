@@ -13,7 +13,7 @@ from importlib.resources import files
 from typing import Any, ClassVar, Literal, Protocol, runtime_checkable
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from jobpilot.domain import ApplicationStatus, Campaign, CampaignKind, Lang, Track
 
@@ -21,6 +21,10 @@ SCHEMA_VERSION = 1
 
 
 class Sourced(BaseModel):
+    # extra='forbid' so a typo in a data file (repo YAML or the user's local user_senders.yaml)
+    # fails loudly instead of being silently dropped.
+    model_config = ConfigDict(extra="forbid")
+
     verified: bool = False
     source_url: str | None = None
 
@@ -55,6 +59,7 @@ class SenderRule(Sourced):
     relay: bool = False  # multi-company relay: never derive the company from the sender domain
     company_from: CompanyFrom = "none"
     company_group: str | None = None  # named regex group when company_from == 'group'
+    company: str | None = None  # literal company name; only user_senders.yaml binds a tenant
     header: HeaderName = "any"
     llm_allowed: bool = True  # False when the platform's terms forbid feeding content to AI
     weight: float = 1.0

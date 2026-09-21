@@ -1,0 +1,622 @@
+"""Drive one mailbox from the Gmail API into the database.
+
+Sync is always something the user asked for -- the Sources page button or ``jobpilot sync`` --
+so there is no loop, no scheduler and no background poller anywhere in the app (decision D36).
+Each account keeps its own cursor in ``email_account.history_id`` and a run walks from that
+cursor to now.
+
+Every run has two phases, and the boundary between them is what makes a killed run harmless:
+
+* **land** stores the message headers (and the body when the rules ask for it). Nothing is
+  interpreted yet.
+* **classify** walks the messages that have no classification and runs the pipeline over them.
+
+A backfill of 180 days takes roughly twenty minutes, so it will be interrupted sooner or later.
+Landing first means the interrupted run resumes from the database instead of from Gmail.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import Any
+
+from jobpilot.classify import phrases, pii
+from jobpilot.classify.rules import RuleSet, load_rules, match_sender, rule_rows
+from jobpilot.connectors.gmail import auth as gmail_auth
+from jobpilot.connectors.gmail import parse as gmail_parse
+from jobpilot.connectors.gmail import sync as gmail_api
+from jobpilot.connectors.gmail.readonly_http import (
+    TRANSPORT_NAME,
+    get_gmail_service,
+    get_read_only_http,
+)
+from jobpilot.domain import Campaign, EmailAccount, EmailMessage, EmailMessageCreate
+from jobpilot.secrets import SecretStore
+from jobpilot.services import pipeline
+from jobpilot.settings import Settings
+from jobpilot.store.db import transaction
+from jobpilot.store.repo import (
+    CampaignRepo,
+    EmailAccountRepo,
+    EmailRepo,
+    RuleRepo,
+    SourceStateRepo,
+)
+
+# Gmail labels that never carry a selection process.
+SKIP_LABELS: frozenset[str] = frozenset({"SPAM", "TRASH", "DRAFT"})
+# Overlap when the history cursor has expired and the run falls back to a date query: Gmail's
+# internalDate is the acceptance time, so a day of slack covers any clock skew.
+RESYNC_OVERLAP_SECONDS = 86_400
+# Gmail asked us to slow down: halve the budget and try the same message again. The first retry
+# is immediate because halving the budget already throttles the next quota spend.
+RATE_LIMIT_RETRIES = 3
+RATE_LIMIT_BACKOFF_SECONDS = 5.0
+MODE_BACKFILL = "backfill"
+MODE_INCREMENTAL = "incremental"
+MODE_RESYNC = "resync"
+MODE_RECLASSIFY = "reclassify"
+
+
+def source_key(account_id: int) -> str:
+    return f"gmail:{account_id}"
+
+
+@dataclass
+class SyncProgress:
+    """Live counters, shared by the CLI progress bar and the web job status."""
+
+    phase: str = "starting"
+    total: int = 0
+    done: int = 0
+    landed: int = 0
+    classified: int = 0
+    created_applications: int = 0
+    created_events: int = 0
+    needs_review: int = 0
+    errors: int = 0
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "phase": self.phase,
+            "total": self.total,
+            "done": self.done,
+            "landed": self.landed,
+            "classified": self.classified,
+            "created_applications": self.created_applications,
+            "created_events": self.created_events,
+            "needs_review": self.needs_review,
+            "errors": self.errors,
+        }
+
+
+ProgressHook = Callable[[SyncProgress], None]
+
+
+@dataclass
+class SyncOutcome:
+    account_id: int
+    email: str
+    mode: str
+    progress: SyncProgress = field(default_factory=SyncProgress)
+    error: str | None = None
+
+    @property
+    def ok(self) -> bool:
+        return self.error is None
+
+
+def get_service(store: SecretStore, account: EmailAccount) -> Any:
+    """Gmail resource for one account over the read-only transport."""
+    credentials = gmail_auth.fetch_fresh_credentials(store, account.token_ref)
+    return get_gmail_service(get_read_only_http(credentials))
+
+
+def register_account(
+    conn: sqlite3.Connection,
+    store: SecretStore,
+    *,
+    credentials: Any,
+    email: str,
+    label: str | None = None,
+) -> EmailAccount:
+    """Seal a fresh token and make sure the mailbox has a row. Shared by the CLI and the web job.
+
+    The source is marked healthy but *not* successful: authorising proves the credential works,
+    it does not mean mail was fetched, and stamping a sync time here would show the user a sync
+    that never happened. If the database write fails the freshly stored token is removed again,
+    so a half-registered account cannot linger.
+    """
+    address = email.casefold()
+    token_ref = gmail_auth.get_token_ref(address)
+    info = json.loads(credentials.to_json())
+    info["account"] = address
+    store.set(gmail_auth.TOKEN_SLOT, json.dumps(info), qualifier=token_ref)
+    try:
+        with transaction(conn):
+            accounts = EmailAccountRepo(conn)
+            existing = accounts.get_by_email(address)
+            if existing is None:
+                account = accounts.add(address, token_ref=token_ref, label=label)
+            elif not existing.enabled:
+                account = accounts.set_enabled(existing.account_id, True)
+            else:
+                account = existing
+            SourceStateRepo(conn).mark_enabled(
+                source_key(account.account_id), transport=TRANSPORT_NAME
+            )
+    except Exception:
+        store.delete(gmail_auth.TOKEN_SLOT, qualifier=token_ref)
+        raise
+    return account
+
+
+def load_rule_set(conn: sqlite3.Connection, settings: Settings) -> tuple[RuleSet, Campaign | None]:
+    """Compile the active campaign's rules and mirror them into classification_rule."""
+    campaign = CampaignRepo(conn).get_active()
+    rs = load_rules(campaign.region_pack if campaign else None, settings.rules_dir)
+    RuleRepo(conn).sync(rule_rows(rs))
+    return rs, campaign
+
+
+def own_addresses(conn: sqlite3.Connection) -> frozenset[str]:
+    """Every mailbox this install reads, so mail the user sent is never treated as incoming."""
+    return frozenset(a.email.casefold() for a in EmailAccountRepo(conn).list())
+
+
+def sync_account(
+    conn: sqlite3.Connection,
+    *,
+    settings: Settings,
+    account: EmailAccount,
+    service: Any,
+    rs: RuleSet,
+    campaign: Campaign | None,
+    backfill_days: int | None = None,
+    progress: ProgressHook | None = None,
+) -> SyncOutcome:
+    """Bring one mailbox up to date and classify whatever landed."""
+    state = SyncProgress()
+    outcome = SyncOutcome(
+        account_id=account.account_id, email=account.email, mode="", progress=state
+    )
+    budget = gmail_api.Budget(settings.gmail_units_per_minute)
+    sources = SourceStateRepo(conn)
+    key = source_key(account.account_id)
+
+    def report() -> None:
+        if progress is not None:
+            progress(state)
+
+    try:
+        mode = MODE_BACKFILL if not account.backfill_done else MODE_INCREMENTAL
+        outcome.mode = mode
+        if mode == MODE_BACKFILL:
+            cursor = _backfill(
+                conn,
+                settings=settings,
+                account=account,
+                service=service,
+                budget=budget,
+                rs=rs,
+                state=state,
+                report=report,
+                days=backfill_days or settings.backfill_days,
+            )
+        else:
+            try:
+                cursor = _incremental(
+                    conn,
+                    account=account,
+                    service=service,
+                    budget=budget,
+                    rs=rs,
+                    settings=settings,
+                    state=state,
+                    report=report,
+                )
+            except gmail_api.HistoryExpired:
+                outcome.mode = MODE_RESYNC
+                cursor = _resync(
+                    conn,
+                    settings=settings,
+                    account=account,
+                    service=service,
+                    budget=budget,
+                    rs=rs,
+                    state=state,
+                    report=report,
+                )
+        _classify_pending(
+            conn,
+            settings=settings,
+            rs=rs,
+            campaign=campaign,
+            state=state,
+            report=report,
+            account_id=account.account_id,
+        )
+        state.phase = "done"
+        report()
+        newest = EmailRepo(conn).newest_internal_date_ms(account.account_id)
+        sources.mark_success(
+            key,
+            transport=TRANSPORT_NAME,
+            cursor=cursor,
+            data_as_of=datetime.fromtimestamp(newest / 1000, tz=UTC) if newest else None,
+        )
+    except gmail_auth.AuthRequired as e:
+        outcome.error = e.__class__.__name__
+        sources.mark_failure(
+            key, transport=TRANSPORT_NAME, error_label=str(e)[:200], auth_required=True
+        )
+    except Exception as e:
+        outcome.error = e.__class__.__name__
+        sources.mark_failure(
+            key, transport=TRANSPORT_NAME, error_label=f"{e.__class__.__name__}: {e}"[:200]
+        )
+    return outcome
+
+
+def _backfill(
+    conn: sqlite3.Connection,
+    *,
+    settings: Settings,
+    account: EmailAccount,
+    service: Any,
+    budget: gmail_api.Budget,
+    rs: RuleSet,
+    state: SyncProgress,
+    report: Callable[[], None],
+    days: int,
+) -> str:
+    """First pass over a mailbox: one wide query, headers for all, bodies for the gated ones.
+
+    The mailbox's historyId is captured *before* listing. Mail that arrives while the backfill
+    runs therefore falls after the stored cursor and is picked up by the next incremental run,
+    instead of dropping into the gap between "listed" and "finished".
+    """
+    accounts = EmailAccountRepo(conn)
+    profile = gmail_api.fetch_profile(service, budget)
+    start_cursor = str(profile.get("historyId") or "")
+    accounts.set_backfill_state(account.account_id, from_history_id=start_cursor, done=False)
+
+    query = f"newer_than:{days}d {settings.skip_category_query} -in:spam -in:trash".strip()
+    state.phase = "listing"
+    report()
+    pairs = list(gmail_api.list_message_ids(service, q=query, budget=budget))
+    known = EmailRepo(conn).known_gmail_ids(account.account_id, [gid for gid, _ in pairs])
+    todo = [gid for gid, _ in pairs if gid not in known]
+    state.total = len(todo)
+    report()
+    _land_many(
+        conn,
+        service=service,
+        budget=budget,
+        account=account,
+        rs=rs,
+        gmail_ids=todo,
+        state=state,
+        report=report,
+    )
+    accounts.set_backfill_state(
+        account.account_id, from_history_id=start_cursor, done=True, history_id=start_cursor
+    )
+    return start_cursor
+
+
+def _incremental(
+    conn: sqlite3.Connection,
+    *,
+    account: EmailAccount,
+    service: Any,
+    budget: gmail_api.Budget,
+    rs: RuleSet,
+    settings: Settings,
+    state: SyncProgress,
+    report: Callable[[], None],
+) -> str:
+    """Everything added since the stored cursor.
+
+    With no poller running, a week between syncs is ordinary, and Gmail only guarantees a
+    historyId stays usable for about that long. An expired cursor is therefore the normal path
+    rather than an exception: it raises HistoryExpired and the caller falls back to _resync.
+    """
+    cursor = account.history_id
+    if not cursor:
+        raise gmail_api.HistoryExpired("no cursor stored")
+    state.phase = "listing"
+    report()
+    added, latest = gmail_api.list_history(
+        service,
+        start_history_id=cursor,
+        budget=budget,
+        skip_labels=settings.skip_category_labels | SKIP_LABELS,
+    )
+    todo = [str(m["id"]) for m in added]
+    known = EmailRepo(conn).known_gmail_ids(account.account_id, todo)
+    todo = [gid for gid in todo if gid not in known]
+    state.total = len(todo)
+    report()
+    _land_many(
+        conn,
+        service=service,
+        budget=budget,
+        account=account,
+        rs=rs,
+        gmail_ids=todo,
+        state=state,
+        report=report,
+    )
+    # Only now, with every message stored, is it safe to move the cursor: a crash before this
+    # point simply replays the same window.
+    EmailAccountRepo(conn).set_history_id(
+        account.account_id, latest, last_sync_at=datetime.now(UTC)
+    )
+    return latest
+
+
+def _resync(
+    conn: sqlite3.Connection,
+    *,
+    settings: Settings,
+    account: EmailAccount,
+    service: Any,
+    budget: gmail_api.Budget,
+    rs: RuleSet,
+    state: SyncProgress,
+    report: Callable[[], None],
+) -> str:
+    """Cursor too old: re-list by date from just before the newest message already stored."""
+    profile = gmail_api.fetch_profile(service, budget)
+    fresh_cursor = str(profile.get("historyId") or "")
+    newest = EmailRepo(conn).newest_internal_date_ms(account.account_id)
+    if newest:
+        after = int(newest / 1000) - RESYNC_OVERLAP_SECONDS
+        query = f"after:{after} {settings.skip_category_query} -in:spam -in:trash".strip()
+    else:
+        query = (
+            f"newer_than:{settings.backfill_days}d {settings.skip_category_query}"
+            " -in:spam -in:trash"
+        ).strip()
+    state.phase = "listing"
+    report()
+    pairs = list(gmail_api.list_message_ids(service, q=query, budget=budget))
+    known = EmailRepo(conn).known_gmail_ids(account.account_id, [gid for gid, _ in pairs])
+    todo = [gid for gid, _ in pairs if gid not in known]
+    state.total = len(todo)
+    report()
+    _land_many(
+        conn,
+        service=service,
+        budget=budget,
+        account=account,
+        rs=rs,
+        gmail_ids=todo,
+        state=state,
+        report=report,
+    )
+    EmailAccountRepo(conn).set_history_id(
+        account.account_id, fresh_cursor, last_sync_at=datetime.now(UTC)
+    )
+    return fresh_cursor
+
+
+def _land_many(
+    conn: sqlite3.Connection,
+    *,
+    service: Any,
+    budget: gmail_api.Budget,
+    account: EmailAccount,
+    rs: RuleSet,
+    gmail_ids: list[str],
+    state: SyncProgress,
+    report: Callable[[], None],
+) -> None:
+    """Store headers for each message, and the body for those the rules gate in.
+
+    Oldest first: thread stickiness reads the first mail of a thread to decide which application
+    the rest belong to, so processing replies before their opener would defeat it.
+    """
+    state.phase = "fetching"
+    report()
+    addresses = own_addresses(conn)
+    anchors = rs.phrase_texts("generic_anchor")
+    for gmail_id in gmail_ids:
+        for attempt in range(RATE_LIMIT_RETRIES + 1):
+            try:
+                if _land_one(
+                    conn,
+                    service=service,
+                    budget=budget,
+                    account=account,
+                    rs=rs,
+                    gmail_id=gmail_id,
+                    anchors=anchors,
+                    addresses=addresses,
+                ):
+                    state.landed += 1
+                break
+            except gmail_api.RateLimited:
+                # Slow down and try the same message again. Dropping mail because Gmail asked
+                # us to wait would leave a silent hole in the board.
+                if attempt == RATE_LIMIT_RETRIES:
+                    raise
+                budget.halve()
+                budget.sleep(RATE_LIMIT_BACKOFF_SECONDS * attempt)
+            except Exception:
+                state.errors += 1
+                break
+        state.done += 1
+        if state.done % 25 == 0:
+            report()
+    report()
+
+
+def _land_one(
+    conn: sqlite3.Connection,
+    *,
+    service: Any,
+    budget: gmail_api.Budget,
+    account: EmailAccount,
+    rs: RuleSet,
+    gmail_id: str,
+    anchors: tuple[str, ...],
+    addresses: frozenset[str],
+) -> bool:
+    """Store one message. False when it vanished between listing and fetching."""
+    raw = gmail_api.fetch_message(service, gmail_id, fmt="metadata", budget=budget)
+    if raw is None:
+        return False
+    record = gmail_parse.get_message_record(
+        account.account_id, raw, "metadata", generic_anchors=anchors
+    )
+    if pipeline.needs_full(rs, record, own_addresses=addresses):
+        full = gmail_api.fetch_message(service, gmail_id, fmt="full", budget=budget)
+        if full is not None:
+            record = gmail_parse.get_message_record(
+                account.account_id, full, "full", generic_anchors=anchors
+            )
+    _scrub(conn, rs, record)
+    EmailRepo(conn).upsert(record)
+    return True
+
+
+def _scrub(conn: sqlite3.Connection, rs: RuleSet, record: EmailMessageCreate) -> None:
+    """Fill the *_public columns, the only text an MCP tool or the search may read."""
+    record.subject_public = pii.scrub_text(conn, record.subject)
+    record.snippet_public = pii.scrub_text(conn, record.snippet)
+    sender = match_sender(
+        rs,
+        from_addr=record.from_addr,
+        from_name=record.from_name,
+        reply_to_addr=record.reply_to_addr,
+        sender_addr=record.sender_addr,
+        subject=record.subject,
+    )
+    # Evidence that the display name is an organisation rather than a person: a role word, or a
+    # platform whose rule says the company is exactly what sits in the display name.
+    is_org = rs.matches_helper(phrases.DISPLAY_NAME_NOISE, record.from_name) or (
+        sender is not None and sender.rule.company_from == "display_name"
+    )
+    record.from_name_public = pii.scrub_name(
+        conn,
+        record.from_name,
+        is_org=is_org,
+        address=record.from_addr,
+        suffix_tokens=rs.suffix_tokens(),
+    )
+
+
+def _classify_pending(
+    conn: sqlite3.Connection,
+    *,
+    settings: Settings,
+    rs: RuleSet,
+    campaign: Campaign | None,
+    state: SyncProgress,
+    report: Callable[[], None],
+    account_id: int | None = None,
+    messages: list[EmailMessage] | None = None,
+) -> None:
+    """Run the pipeline over every message that has no classification yet."""
+    if campaign is None:
+        return
+    state.phase = "classifying"
+    report()
+    addresses = own_addresses(conn)
+    demoted = pipeline.demoted_rules(conn)
+    pending = messages if messages is not None else list(EmailRepo(conn).iter_unclassified())
+    for message in pending:
+        if account_id is not None and message.account_id != account_id:
+            continue
+        try:
+            result = pipeline.process_message(
+                conn,
+                rs=rs,
+                message=message,
+                campaign=campaign,
+                review_threshold=settings.review_threshold,
+                own_addresses=addresses,
+                demoted=demoted,
+            )
+        except Exception:
+            state.errors += 1
+            continue
+        state.classified += 1
+        state.created_applications += int(result.created_application)
+        state.created_events += int(result.created_event)
+        state.needs_review += int(result.needs_review)
+        if state.classified % 25 == 0:
+            report()
+    report()
+
+
+def reclassify_account(
+    conn: sqlite3.Connection,
+    *,
+    settings: Settings,
+    rs: RuleSet,
+    campaign: Campaign | None,
+    account: EmailAccount | None = None,
+    progress: ProgressHook | None = None,
+) -> SyncOutcome:
+    """Re-run the rules over mail already stored locally. No Gmail request is made.
+
+    This is the loop for tuning the region packs: edit a YAML phrase, re-run, see the numbers
+    move. Messages a human has already ruled on are left exactly as they are.
+    """
+    state = SyncProgress()
+    outcome = SyncOutcome(
+        account_id=account.account_id if account else 0,
+        email=account.email if account else "",
+        mode=MODE_RECLASSIFY,
+        progress=state,
+    )
+
+    def report() -> None:
+        if progress is not None:
+            progress(state)
+
+    emails = EmailRepo(conn)
+    rows = conn.execute(
+        "SELECT msg_id FROM email_message"
+        + (" WHERE account_id = ?" if account else "")
+        + " ORDER BY internal_date_ms",
+        (account.account_id,) if account else (),
+    ).fetchall()
+    messages = [m for m in (emails.get(int(r["msg_id"])) for r in rows) if m is not None]
+    state.total = len(messages)
+    _classify_pending(
+        conn,
+        settings=settings,
+        rs=rs,
+        campaign=campaign,
+        state=state,
+        report=report,
+        messages=messages,
+    )
+    state.phase = "done"
+    report()
+    return outcome
+
+
+__all__ = [
+    "MODE_BACKFILL",
+    "MODE_INCREMENTAL",
+    "MODE_RECLASSIFY",
+    "MODE_RESYNC",
+    "SyncOutcome",
+    "SyncProgress",
+    "get_service",
+    "load_rule_set",
+    "own_addresses",
+    "reclassify_account",
+    "register_account",
+    "source_key",
+    "sync_account",
+]

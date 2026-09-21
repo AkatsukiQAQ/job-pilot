@@ -1,5 +1,611 @@
 # Region-pack data, schema v1. Every item MUST carry verified + source_url (see stages.yaml).
-# phrases.<lang>.yaml item shape: {phrase, category, weight: float, verified, source_url}
-# Filled in Phase 1 (stage-detection phrase lists).
+# phrases.<lang>.yaml item shape:
+#   {phrase, category, weight, regex: bool, core: bool, scope: subject|body|any, event_type, track_hint, verified, source_url}
+# Matched against NFKC-normalised, case-folded text, so full-width forms are already ASCII here.
+# Helper categories (not EmailCategory values) are documented in global_en/data/phrases.en.yaml.
+# A rejection only scores when at least one core: true phrase matched: the closing courtesy
+# 「お祈り申し上げます」 also appears in offer mails, so it is never a core phrase on its own.
 version: 1
-items: []
+items:
+  # ---------------------------------------------------------------- entry / application acknowledged
+  - phrase: 'プレエントリー(完了|ありがとう)'
+    category: application_ack
+    weight: 2.5
+    regex: true
+    scope: any
+    event_type: entry
+    verified: true
+    source_url: https://job.mynavi.jp/conts/2027/kaiin/message.html
+  - phrase: 'エントリー(を)?(受付|受け付け)(完了|ました|のお知らせ)?'
+    category: application_ack
+    weight: 2.5
+    regex: true
+    scope: any
+    event_type: entry
+    verified: true
+    source_url: https://job.mynavi.jp/conts/2027/kaiin/message.html
+  - phrase: 'ご応募(ありがとうございます|いただきありがとうございます)'
+    category: application_ack
+    weight: 2.5
+    regex: true
+    scope: any
+    verified: true
+    source_url: https://www.r-agent.com/business/knowhow/article/3977/
+  - phrase: '応募受付(のお知らせ|完了)?'
+    category: application_ack
+    weight: 2.0
+    regex: true
+    scope: any
+    verified: true
+    source_url: https://www.r-agent.com/business/knowhow/article/3977/
+  - phrase: '(エントリーシート|es)(の)?(受付|提出)(完了|を受け付け)'
+    category: application_ack
+    weight: 2.5
+    regex: true
+    scope: any
+    event_type: es_submitted
+    verified: true
+    source_url: https://i-web-ats.humanage.co.jp/
+  - phrase: '応募を受理'
+    category: application_ack
+    weight: 2.0
+    scope: body
+    verified: false
+    source_url: null
+  - phrase: '書類選考の上(、)?追ってご連絡'
+    category: application_ack
+    weight: 1.5
+    regex: true
+    scope: body
+    event_type: document_screening
+    verified: false
+    source_url: null
+
+  # ---------------------------------------------------------------- document screening result
+  - phrase: '(書類|es|エントリーシート)選考(結果|通過)'
+    category: result_notice
+    weight: 2.5
+    regex: true
+    scope: any
+    event_type: document_screening
+    verified: true
+    source_url: https://www.r-agent.com/business/knowhow/article/3977/
+  - phrase: '書類選考を通過(され|いたし)?ました'
+    category: screening_pass
+    weight: 3.0
+    regex: true
+    scope: any
+    verified: true
+    source_url: https://www.r-agent.com/business/knowhow/article/3977/
+  - phrase: '次回選考(面接)?のご案内'
+    category: screening_pass
+    weight: 3.0
+    regex: true
+    scope: any
+    verified: true
+    source_url: https://www.aidem.co.jp/business/reterm/saiyo-khowhow/20191105/index.html
+
+  # ---------------------------------------------------------------- aptitude / coding tests
+  - phrase: '適性検査(受検)?(のご案内|受検依頼|のお願い)'
+    category: assessment_invite
+    weight: 2.5
+    regex: true
+    scope: any
+    event_type: web_test
+    verified: true
+    source_url: https://job.career-tasu.jp/guide/step/136/
+  - phrase: '(web|ウェブ)テスト(受検)?(のご案内|のお願い)'
+    category: assessment_invite
+    weight: 2.5
+    regex: true
+    scope: any
+    event_type: web_test
+    verified: true
+    source_url: https://job.career-tasu.jp/guide/step/136/
+  - phrase: '(spi|玉手箱|テストセンター)(受検)?(のご案内|のお願い)?'
+    category: assessment_invite
+    weight: 2.5
+    regex: true
+    scope: any
+    event_type: web_test
+    verified: true
+    source_url: https://www.spi.recruit.co.jp/testcenter/faq.html
+  - phrase: '筆記試験のご案内'
+    category: assessment_invite
+    weight: 2.0
+    scope: any
+    event_type: web_test
+    verified: false
+    source_url: null
+  - phrase: 'コーディングテスト(のご案内)?'
+    category: assessment_invite
+    weight: 2.5
+    regex: true
+    scope: any
+    event_type: assessment
+    verified: false
+    source_url: null
+  - phrase: '受検(url|id)'
+    category: assessment_invite
+    weight: 1.5
+    regex: true
+    scope: body
+    verified: true
+    source_url: https://job.career-tasu.jp/guide/step/136/
+
+  # ---------------------------------------------------------------- interview scheduling
+  - phrase: '(面接|面談)日程(調整|のご相談|について)'
+    category: scheduling_request
+    weight: 2.5
+    regex: true
+    scope: any
+    verified: true
+    source_url: https://www.r-agent.com/business/knowhow/article/3977/
+  - phrase: '日程調整の(お願い|ご連絡)'
+    category: scheduling_request
+    weight: 2.5
+    regex: true
+    scope: any
+    verified: true
+    source_url: https://www.r-agent.com/business/knowhow/article/3977/
+  - phrase: 'ご都合(のよい|の良い)?(日時)?をお知らせ'
+    category: scheduling_request
+    weight: 2.5
+    regex: true
+    scope: any
+    verified: true
+    source_url: https://www.aidem.co.jp/business/reterm/saiyo-khowhow/20191105/index.html
+  - phrase: '(面接|面談)候補日'
+    category: scheduling_request
+    weight: 2.0
+    regex: true
+    scope: any
+    verified: false
+    source_url: null
+  - phrase: '下記(候補日|日程)より'
+    category: scheduling_request
+    weight: 2.0
+    regex: true
+    scope: body
+    verified: false
+    source_url: null
+  - phrase: 'マイページより(予約|ご選択)'
+    category: scheduling_request
+    weight: 2.0
+    regex: true
+    scope: body
+    verified: false
+    source_url: null
+
+  # ---------------------------------------------------------------- confirmed interview
+  - phrase: '(一次|二次|三次|1次|2次|3次)面接(日程確定)?のご案内'
+    category: interview_confirmed
+    weight: 2.5
+    regex: true
+    scope: any
+    event_type: interview
+    verified: true
+    source_url: https://www.aidem.co.jp/business/reterm/saiyo-khowhow/20191105/index.html
+  - phrase: '最終面接(日程確定)?のご案内'
+    category: interview_confirmed
+    weight: 2.5
+    regex: true
+    scope: any
+    event_type: final_interview
+    verified: true
+    source_url: https://www.aidem.co.jp/business/reterm/saiyo-khowhow/20191105/index.html
+  - phrase: '面接(日時|日程)(確定)?の(ご案内|ご連絡)'
+    category: interview_confirmed
+    weight: 2.5
+    regex: true
+    scope: any
+    event_type: interview
+    verified: true
+    source_url: https://www.aidem.co.jp/business/reterm/saiyo-khowhow/20191105/index.html
+  - phrase: '(web|オンライン)面接のご案内'
+    category: interview_confirmed
+    weight: 2.5
+    regex: true
+    scope: any
+    event_type: interview
+    verified: false
+    source_url: null
+  - phrase: 'カジュアル面談(のご案内)?'
+    category: interview_confirmed
+    weight: 2.5
+    regex: true
+    scope: any
+    event_type: casual_interview
+    verified: false
+    source_url: null
+  - phrase: '(リクルーター|社員)面談'
+    category: interview_confirmed
+    weight: 2.0
+    regex: true
+    scope: any
+    event_type: casual_interview
+    verified: false
+    source_url: null
+  - phrase: 'オファー面談'
+    category: offer
+    weight: 2.5
+    scope: any
+    event_type: offer_meeting
+    verified: true
+    source_url: https://vollect.net/hrpedia/job-offer-email/
+
+  # ---------------------------------------------------------------- ambiguous result notice
+  - phrase: '(選考|面接)結果の(ご連絡|お知らせ)'
+    category: result_notice
+    weight: 2.5
+    regex: true
+    scope: any
+    verified: true
+    source_url: https://service.onecareer.jp/blog/rejection_mail
+  - phrase: '選考結果について'
+    category: result_notice
+    weight: 2.0
+    scope: any
+    verified: true
+    source_url: https://service.onecareer.jp/blog/rejection_mail
+
+  # ---------------------------------------------------------------- offer
+  - phrase: '内々定(のご連絡|通知|について)?'
+    category: offer
+    weight: 3.0
+    regex: true
+    scope: any
+    event_type: offer_informal
+    verified: true
+    source_url: https://vollect.net/hrpedia/job-offer-email/
+  - phrase: '(採用)?内定(のご連絡|通知|のお知らせ)'
+    category: offer
+    weight: 3.0
+    regex: true
+    scope: any
+    event_type: offer
+    verified: true
+    source_url: https://www.bsearch.co.jp/media/job_offer_email/
+  - phrase: '労働条件通知書'
+    category: offer
+    weight: 2.0
+    scope: body
+    verified: true
+    source_url: https://vollect.net/hrpedia/job-offer-email/
+  - phrase: '(内定|入社)承諾書'
+    category: offer_docs
+    weight: 3.0
+    regex: true
+    scope: any
+    event_type: offer
+    verified: true
+    source_url: https://marugotoinc.jp/blog/followmail/
+  - phrase: '内定式のご案内'
+    category: offer_docs
+    weight: 2.5
+    scope: any
+    verified: true
+    source_url: https://marugotoinc.jp/blog/followmail/
+  - phrase: '入社手続きのご案内'
+    category: offer_docs
+    weight: 2.5
+    scope: any
+    verified: false
+    source_url: null
+
+  # ---------------------------------------------------------------- rejection (core phrases required)
+  - phrase: '(誠に)?残念ながら'
+    category: rejection
+    weight: 3.0
+    regex: true
+    core: true
+    scope: body
+    verified: true
+    source_url: https://service.onecareer.jp/blog/rejection_mail
+  - phrase: '(ご希望|ご期待)に(沿え|添え)(ない|ず|かね)'
+    category: rejection
+    weight: 3.0
+    regex: true
+    core: true
+    scope: body
+    verified: true
+    source_url: https://offerbox.jp/company/jinji-zine/rejection-mail/
+  - phrase: '(採用を)?(見送らせて|見送り|お見送り)'
+    category: rejection
+    weight: 3.0
+    regex: true
+    core: true
+    scope: body
+    verified: true
+    source_url: https://directscout.recruit.co.jp/biz/guide/article/810/
+  - phrase: '不採用'
+    category: rejection
+    weight: 3.0
+    core: true
+    scope: any
+    verified: true
+    source_url: https://offerbox.jp/company/jinji-zine/rejection-mail/
+  - phrase: '貴意に添いかね'
+    category: rejection
+    weight: 3.0
+    core: true
+    scope: body
+    verified: true
+    source_url: https://directscout.recruit.co.jp/biz/guide/article/810/
+  - phrase: '選考(を)?終了'
+    category: rejection
+    weight: 2.5
+    regex: true
+    core: true
+    scope: body
+    verified: true
+    source_url: https://service.onecareer.jp/blog/rejection_mail
+  - phrase: 'ご縁がなかった'
+    category: rejection
+    weight: 2.5
+    core: true
+    scope: body
+    verified: true
+    source_url: https://biz.ababa.co.jp/guide/oinori-mail-temp/
+  - phrase: '慎重に(選考|検討)(を)?(重ね|進め)'
+    category: rejection
+    weight: 1.5
+    regex: true
+    scope: body
+    verified: true
+    source_url: https://biz.ababa.co.jp/guide/oinori-mail-temp/
+  - phrase: '今後の(ますますの)?ご活躍を(心より)?お祈り'
+    category: rejection
+    weight: 1.0
+    regex: true
+    scope: body
+    verified: true
+    source_url: https://biz.ababa.co.jp/guide/oinori-mail-temp/
+
+  # ---------------------------------------------------------------- withdrawal
+  - phrase: '(選考|内定)辞退(の)?(受付|について|を承り)'
+    category: withdrawal_ack
+    weight: 3.0
+    regex: true
+    scope: any
+    event_type: withdrawn
+    verified: false
+    source_url: null
+  - phrase: '辞退受付完了'
+    category: withdrawal_ack
+    weight: 3.0
+    scope: any
+    event_type: withdrawn
+    verified: false
+    source_url: null
+
+  # ---------------------------------------------------------------- portal stubs and reminders
+  - phrase: 'マイページ(をご確認|にログイン|よりご確認)'
+    category: portal_update
+    weight: 2.5
+    regex: true
+    scope: any
+    verified: true
+    source_url: https://i-web-ats.humanage.co.jp/about/
+  - phrase: '新着(メッセージ|のお知らせ)'
+    category: portal_update
+    weight: 2.0
+    regex: true
+    scope: any
+    verified: true
+    source_url: https://i-web-ats.humanage.co.jp/about/
+  - phrase: '(前日|明日|本日)の(面接|面談)(について)?'
+    category: reminder
+    weight: 2.0
+    regex: true
+    scope: any
+    verified: false
+    source_url: null
+  - phrase: 'リマインド'
+    category: reminder
+    weight: 1.5
+    scope: subject
+    verified: false
+    source_url: null
+
+  # ---------------------------------------------------------------- events, scouts, bulk mail
+  - phrase: '(会社|合同)説明会'
+    category: event
+    weight: 2.0
+    regex: true
+    scope: any
+    verified: false
+    source_url: null
+  - phrase: 'セミナー(予約完了|のご案内)'
+    category: event
+    weight: 2.0
+    regex: true
+    scope: any
+    verified: false
+    source_url: null
+  - phrase: '座談会'
+    category: event
+    weight: 2.0
+    scope: any
+    verified: false
+    source_url: null
+  - phrase: 'インターン(シップ)?(選考|のご案内)'
+    category: event
+    weight: 2.0
+    regex: true
+    scope: any
+    track_hint: intern
+    verified: false
+    source_url: null
+  - phrase: '(プラチナ)?スカウト'
+    category: outreach
+    weight: 2.0
+    regex: true
+    scope: any
+    verified: true
+    source_url: https://offerboxhelp.zendesk.com/hc/ja/articles/360052681973
+  - phrase: '話を聞きに行きたい'
+    category: outreach
+    weight: 2.0
+    scope: any
+    verified: true
+    source_url: https://help.wantedly.com/hc/ja/articles/50327552221209
+  - phrase: 'メールマガジン'
+    category: newsletter
+    weight: 2.0
+    scope: any
+    verified: false
+    source_url: null
+  - phrase: '(おすすめ|新着)求人'
+    category: newsletter
+    weight: 2.0
+    regex: true
+    scope: any
+    verified: false
+    source_url: null
+
+  # ---------------------------------------------------------------- helper categories
+  - phrase: '(通過|合格|次のステップ|お進みいただく|ぜひ次の)'
+    category: pass_marker
+    weight: 1.0
+    regex: true
+    scope: body
+    verified: true
+    source_url: https://www.r-agent.com/business/knowhow/article/3977/
+  - phrase: '(url|接続先|ミーティング情報|招待)(は)?(前日|当日|追って|別途|後日)'
+    category: link_pending
+    weight: 1.0
+    regex: true
+    scope: body
+    verified: false
+    source_url: null
+  - phrase: '前日までに(お送り|ご案内)'
+    category: link_pending
+    weight: 1.0
+    regex: true
+    scope: body
+    verified: false
+    source_url: null
+  - phrase: '(今後のご連絡は)?line(公式アカウント)?(にて|を友だち追加)'
+    category: line_handoff
+    weight: 1.0
+    regex: true
+    scope: body
+    verified: true
+    source_url: https://job.mynavi.jp/conts/2027/kaiin/message.html
+  - phrase: '^(転送|fwd?|fw)\s*[::]'
+    category: forward_marker
+    weight: 1.0
+    regex: true
+    scope: subject
+    verified: false
+    source_url: null
+  - phrase: '-+\s*転送メッセージ\s*-+'
+    category: forward_marker
+    weight: 1.0
+    regex: true
+    scope: body
+    verified: false
+    source_url: null
+  - phrase: '(受検|回答|返送|提出|応募)?(期限|締切|締め切り|〆切)'
+    category: deadline_marker
+    weight: 1.0
+    regex: true
+    scope: body
+    verified: true
+    source_url: https://job.career-tasu.jp/guide/step/136/
+  - phrase: '(まで(に)?(ご返答|ご回答|お返事|ご提出)|必着)'
+    category: deadline_marker
+    weight: 1.0
+    regex: true
+    scope: body
+    verified: true
+    source_url: https://marugotoinc.jp/blog/followmail/
+  - phrase: '(採用(担当|チーム|グループ|事務局)|人事(部|課)?|新卒採用|採用事務局)'
+    category: display_name_noise
+    weight: 1.0
+    regex: true
+    scope: any
+    verified: true
+    source_url: https://www.r-agent.com/business/knowhow/article/3977/
+  - phrase: 'こちら'
+    category: generic_anchor
+    weight: 1.0
+    scope: any
+    verified: false
+    source_url: null
+  - phrase: 'こちらから'
+    category: generic_anchor
+    weight: 1.0
+    scope: any
+    verified: false
+    source_url: null
+  - phrase: 'ここ'
+    category: generic_anchor
+    weight: 1.0
+    scope: any
+    verified: false
+    source_url: null
+  - phrase: '詳細'
+    category: generic_anchor
+    weight: 1.0
+    scope: any
+    verified: false
+    source_url: null
+  - phrase: '詳細はこちら'
+    category: generic_anchor
+    weight: 1.0
+    scope: any
+    verified: false
+    source_url: null
+  - phrase: '参加'
+    category: generic_anchor
+    weight: 1.0
+    scope: any
+    verified: false
+    source_url: null
+  - phrase: '申込'
+    category: generic_anchor
+    weight: 1.0
+    scope: any
+    verified: false
+    source_url: null
+  - phrase: 'ログイン'
+    category: generic_anchor
+    weight: 1.0
+    scope: any
+    verified: false
+    source_url: null
+  - phrase: '確認する'
+    category: generic_anchor
+    weight: 1.0
+    scope: any
+    verified: false
+    source_url: null
+
+  # Bracketed subject prefix, the usual place a relay platform puts the company name.
+  # services/resolve.py reads the named group; a prefix naming the platform itself is discarded.
+  - phrase: '^[【\[](?P<company>[^】\]]{1,40})[】\]]'
+    category: company_bracket
+    weight: 0.0
+    regex: true
+    scope: subject
+    verified: true
+    source_url: https://job.mynavi.jp/conts/2027/kaiin/message.html
+
+  # Date shapes classify/extract.py reads near a deadline_marker hit. Named groups y/m/d (year
+  # optional) and an era group g for 令和, whose year 1 is 2019.
+  - phrase: '(?:(?P<y>\d{4})年)?\s*(?P<m>\d{1,2})月\s*(?P<d>\d{1,2})日'
+    category: date_pattern
+    weight: 0.0
+    regex: true
+    scope: body
+    verified: false
+    source_url: null
+  - phrase: '令和\s*(?P<g>\d{1,2})年\s*(?P<m>\d{1,2})月\s*(?P<d>\d{1,2})日'
+    category: date_pattern
+    weight: 0.0
+    regex: true
+    scope: body
+    verified: false
+    source_url: null
