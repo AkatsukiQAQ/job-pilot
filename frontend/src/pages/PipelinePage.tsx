@@ -4,7 +4,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { ApplicationForm } from '@/components/ApplicationForm';
 import { Alert } from '@/components/ui/Alert';
 import { Button } from '@/components/ui/Button';
-import { Pill, SourceBadge, StatusChip } from '@/components/ui/Chips';
+import { Pill, SourceBadges, StatusChip } from '@/components/ui/Chips';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { Field, inputClass } from '@/components/ui/Field';
 import { PageHeader } from '@/components/ui/PageHeader';
@@ -120,7 +120,7 @@ function Row({ row, tz }: { row: ApplicationRow; tz: string }) {
         {next ? fmtDateTime(next, tz, lang) : t('common.none')}
         {row.next_action ? <div className="font-sans text-[11px] text-ink-500">{row.next_action}</div> : null}
       </td>
-      <td className="px-4 py-3"><SourceBadge source="manual" /></td>
+      <td className="px-4 py-3"><SourceBadges sources={row.sources} /></td>
     </tr>
   );
 }

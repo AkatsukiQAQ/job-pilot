@@ -4,7 +4,7 @@ import { Link } from 'react-router-dom';
 import { DistributionBar } from '@/components/DistributionBar';
 import { Alert } from '@/components/ui/Alert';
 import { Button } from '@/components/ui/Button';
-import { Pill } from '@/components/ui/Chips';
+import { Pill, SourceBadge } from '@/components/ui/Chips';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { PaperCard } from '@/components/ui/PaperCard';
 import { useClearNextAction, useDashboard, useMeta } from '@/hooks/useBoard';
@@ -12,7 +12,7 @@ import { apiMessage } from '@/lib/api';
 import { useCampaign } from '@/lib/campaign';
 import { fmtDate, fmtDateTime, relativeDay, timeOfDay } from '@/lib/format';
 import { useT } from '@/lib/i18n';
-import { STATUS_GROUPS, type StatusGroup } from '@/lib/status';
+import { STATUS_GROUPS, healthIsHollow, type StatusGroup } from '@/lib/status';
 import { useToast } from '@/lib/toast';
 import type { Dashboard, Kind, UpcomingItem } from '@/lib/types';
 
@@ -158,11 +158,13 @@ export function DashboardPage() {
           color="var(--color-accent-amber)"
         />
         <KpiCard label={t('dashboard.kpi.interviews')} value={d.interviews_next_7d} color="var(--color-accent-olive)" />
-        <KpiCard
-          label={t('dashboard.kpi.review')}
-          value={<span className="pending inline-block px-2 py-0.5 text-sm">—</span>}
-          hint={t('common.coming_soon')}
-        />
+        <Link to="/review" className="block rounded-2xl focus-visible:outline-2">
+          <KpiCard
+            label={t('dashboard.kpi.review')}
+            value={d.needs_review}
+            hint={t('dashboard.kpi.review_sub')}
+          />
+        </Link>
       </div>
 
       {total === 0 ? (
@@ -223,7 +225,20 @@ export function DashboardPage() {
                           <span className="text-ink-500"> · {t(`event.${e.event_type}`)}</span>
                           {e.summary ? <span className="text-ink-500"> · {e.summary}</span> : null}
                         </span>
-                        <span className="flex-shrink-0 font-mono text-xs text-ink-500">{fmtDateTime(e.occurred_at, tz, lang)}</span>
+                        {e.needs_review ? (
+                          <span
+                            className="flex-shrink-0 rounded-full border px-2 text-[11px] font-semibold"
+                            style={{
+                              borderColor: 'var(--color-review-border)',
+                              background: 'var(--color-review-bg)',
+                              color: 'var(--color-review-fg)',
+                            }}
+                          >
+                            {t('application.events.review_tag')}
+                          </span>
+                        ) : null}
+                        <SourceBadge source={e.source} />
+                        <span className="flex-shrink-0 font-mono text-xs text-ink-500">{fmtDate(e.occurred_at, tz, lang)}</span>
                       </Link>
                     </li>
                   ))}
@@ -264,10 +279,40 @@ export function DashboardPage() {
               </div>
             </PaperCard>
             <PaperCard>
-              <SectionTitle>{t('dashboard.soon.sources')}</SectionTitle>
-              <div className="pending rounded-[10px] px-3.5 py-4 text-center text-xs leading-[1.7]">
-                <span className="font-semibold">{t('dashboard.soon.body')}</span>
+              <div className="mb-2 flex items-baseline justify-between gap-2">
+                <SectionTitle>{t('dashboard.section.sources')}</SectionTitle>
+                <Link to="/settings?tab=sources" className="text-xs text-ink-500 underline">
+                  {t('nav.sources')}
+                </Link>
               </div>
+              {d.sources.length === 0 ? (
+                <p className="text-sm text-ink-500">{t('sources.empty.title')}</p>
+              ) : (
+                <ul className="space-y-1 text-xs text-ink-700">
+                  {d.sources.map((s) => (
+                    <li key={s.account_id}>
+                      <Link
+                        to="/settings?tab=sources"
+                        className="-mx-1 flex items-center gap-2 rounded px-1 hover:bg-cream-100"
+                      >
+                        <span
+                          aria-hidden
+                          className="inline-block h-2 w-2 flex-shrink-0 rounded-full"
+                          style={
+                            healthIsHollow(s.health)
+                              ? { border: `1.5px solid var(--color-health-${s.health})` }
+                              : { background: `var(--color-health-${s.health})` }
+                          }
+                        />
+                        <span className="min-w-0 flex-1 truncate">{s.email}</span>
+                        <span className="flex-shrink-0 font-mono text-[11px] text-ink-500">
+                          {s.last_sync_at ? fmtDate(s.last_sync_at, tz, lang) : t('sources.never')}
+                        </span>
+                      </Link>
+                    </li>
+                  ))}
+                </ul>
+              )}
             </PaperCard>
           </div>
         </div>

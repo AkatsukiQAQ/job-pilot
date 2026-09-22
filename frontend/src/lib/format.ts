@@ -101,3 +101,22 @@ export function isoToZonedInput(iso: string, tz: string): string {
 export function nowInputInTz(tz: string): string {
   return isoToZonedInput(new Date().toISOString(), tz);
 }
+
+// Events are entered and shown as dates only: the clock time of "I had an interview" is
+// tedious to type and never read back. The column stays a full timestamp, because mail arrival
+// times and calendar entries do need one, so a date is stored as midnight in the campaign's zone.
+
+/** Interpret a `date` input value ('YYYY-MM-DD') as that day in `tz`, return UTC ISO. */
+export function dateInputToIso(value: string, tz: string): string {
+  return zonedInputToIso(`${value}T00:00`, tz);
+}
+
+/** `date` input value ('YYYY-MM-DD') for `iso` as displayed in `tz`. */
+export function isoToDateInput(iso: string, tz: string): string {
+  return isoToZonedInput(iso, tz).slice(0, 10);
+}
+
+/** `date` input value ('YYYY-MM-DD') for today in `tz`. */
+export function todayInputInTz(tz: string): string {
+  return nowInputInTz(tz).slice(0, 10);
+}

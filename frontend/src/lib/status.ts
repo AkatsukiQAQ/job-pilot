@@ -1,4 +1,4 @@
-import type { Status } from '@/lib/types';
+import type { Health, Status } from '@/lib/types';
 
 // The 12 statuses in board order, grouped as the design's four bands (D14).
 export type StatusGroup = 'not_started' | 'in_progress' | 'success' | 'closed';
@@ -39,4 +39,17 @@ const SOURCE_VAR: Record<string, string> = {
 
 export function sourceIconColor(source: string) {
   return `var(--color-source-${SOURCE_VAR[source] ?? 'manual'})`;
+}
+
+/** Source-health colours, same shape as statusStyle. Tokens live in tokens.css. */
+export function healthStyle(health: Health) {
+  return {
+    color: `var(--color-health-${health})`,
+    background: `var(--color-health-${health}-bg)`,
+  };
+}
+
+/** Two of the five states read as "nothing is flowing", so their dot is drawn hollow. */
+export function healthIsHollow(health: Health): boolean {
+  return health === 'auth_required' || health === 'disabled';
 }

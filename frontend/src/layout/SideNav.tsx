@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
+import { useReviewCount } from '@/hooks/useReview';
 import type { Key } from '@/i18n';
 import { useT } from '@/lib/i18n';
 
@@ -41,7 +42,7 @@ const GROUPS: { label: Key; items: Item[] }[] = [
     label: 'nav.group.inbox',
     items: [
       { to: '/memory', label: 'nav.memory', icon: Brain, soon: true },
-      { to: '/review', label: 'nav.review', icon: Inbox, soon: true },
+      { to: '/review', label: 'nav.review', icon: Inbox },
       { to: '/research', label: 'nav.research', icon: FlaskConical, soon: true },
     ],
   },
@@ -68,6 +69,8 @@ export function SideNav() {
   const location = useLocation();
   const tab = new URLSearchParams(location.search).get('tab');
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem(KEY) === '1');
+  // Global, not per cycle: a message whose company could not be resolved belongs to no cycle.
+  const reviewCount = useReviewCount().data?.count ?? 0;
   const toggle = () => {
     localStorage.setItem(KEY, collapsed ? '0' : '1');
     setCollapsed(!collapsed);
@@ -144,11 +147,12 @@ export function SideNav() {
               ) : (
                 (() => {
                   const active = isActive(item, location.pathname, tab);
+                  const count = item.to === '/review' ? reviewCount : 0;
                   return (
                     <Link
                       key={item.to}
                       to={item.to}
-                      title={label}
+                      title={count ? `${label} · ${count}` : label}
                       aria-current={active ? 'page' : undefined}
                       className={[
                         itemBase,
@@ -156,7 +160,22 @@ export function SideNav() {
                       ].join(' ')}
                     >
                       <Icon size={18} />
-                      {collapsed ? <span className="sr-only">{label}</span> : <span>{label}</span>}
+                      {collapsed ? (
+                        <span className="sr-only">
+                          {label}
+                          {count ? ` · ${count}` : ''}
+                        </span>
+                      ) : (
+                        <>
+                          <span>{label}</span>
+                          {/* Hidden at zero: an empty queue should not look like a to-do. */}
+                          {count ? (
+                            <span className="ml-auto rounded-full bg-cream-200 px-1.5 font-mono text-[10px] text-ink-500">
+                              {count}
+                            </span>
+                          ) : null}
+                        </>
+                      )}
                     </Link>
                   );
                 })()

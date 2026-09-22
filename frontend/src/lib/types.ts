@@ -23,6 +23,9 @@ export interface Meta {
   kinds: Kind[];
   region_packs: string[];
   tz: string;
+  // Below this confidence an automatic event waits for a verdict. Read from the server so the
+  // UI and the status engine cannot disagree about which events carry a review tag.
+  review_threshold: number;
 }
 
 export interface Campaign {
@@ -62,6 +65,7 @@ export interface ApplicationRow {
   deadline_at: string | null;
   job_url: string | null;
   is_ghosted: boolean;
+  sources: Source[];
 }
 
 export interface EventIn {
@@ -78,6 +82,9 @@ export interface EventOut {
   summary: string | null;
   confidence: number;
   user_confirmed: boolean;
+  needs_review: boolean;
+  msg_id: number | null;
+  email_subject: string | null;
 }
 
 export interface ApplicationDetail extends ApplicationRow {
@@ -137,6 +144,15 @@ export interface RecentEvent {
   event_type: EventType;
   occurred_at: string;
   summary: string | null;
+  source: Source;
+  needs_review: boolean;
+}
+
+export interface SourceHealthRow {
+  account_id: number;
+  email: string;
+  health: Health;
+  last_sync_at: string | null;
 }
 
 export interface Dashboard {
@@ -145,4 +161,96 @@ export interface Dashboard {
   recent_events: RecentEvent[];
   deadlines_this_week: number;
   interviews_next_7d: number;
+  needs_review: number;
+  sources: SourceHealthRow[];
+}
+
+// ---------------------------------------------------------------------------- sources
+
+export type Health = 'healthy' | 'degraded' | 'auth_required' | 'unavailable' | 'disabled';
+export type JobKind = 'auth' | 'sync';
+export type JobStatus = 'running' | 'done' | 'error';
+
+export interface JobProgress {
+  phase?: string;
+  total?: number;
+  done?: number;
+  landed?: number;
+  classified?: number;
+  created_applications?: number;
+  created_events?: number;
+  needs_review?: number;
+  errors?: number;
+  email?: string;
+}
+
+export interface JobOut {
+  job_id: string;
+  kind: JobKind;
+  account_id: number | null;
+  status: JobStatus;
+  progress: JobProgress;
+  result: Record<string, unknown> | null;
+  error: string | null;
+  error_code: string | null;
+  started_at: string;
+  finished_at: string | null;
+}
+
+export interface SourceOut {
+  account_id: number;
+  email: string;
+  label: string | null;
+  enabled: boolean;
+  backfill_done: boolean;
+  has_cursor: boolean;
+  message_count: number;
+  last_sync_at: string | null;
+  health: Health;
+  last_error: string | null;
+  data_as_of: string | null;
+  job: JobOut | null;
+}
+
+// ---------------------------------------------------------------------------- review queue
+
+export type EmailCategory =
+  | 'application_ack' | 'viewed' | 'screening_pass' | 'assessment_invite'
+  | 'scheduling_request' | 'interview_confirmed' | 'result_notice' | 'offer' | 'offer_docs'
+  | 'rejection' | 'withdrawal_ack' | 'portal_update' | 'reminder' | 'event'
+  | 'outreach' | 'newsletter' | 'system' | 'other';
+
+export type ReviewReason =
+  | 'low_confidence' | 'ambiguous_company' | 'thread_company_conflict' | 'unknown_company'
+  | 'current_employer' | 'unverified_rule' | 'llm_error' | 'injection_suspected';
+
+export interface ReviewCandidate {
+  application_id: number;
+  company: string;
+  role: string | null;
+}
+
+export interface ReviewItem {
+  msg_id: number;
+  account_id: number;
+  account_email: string;
+  subject: string;
+  from_domain: string | null;
+  received_at: string;
+  category: EmailCategory;
+  confidence: number;
+  company: string | null;
+  stage: string | null;
+  review_reason: ReviewReason | null;
+  application_id: number | null;
+  candidates: ReviewCandidate[];
+}
+
+export type Verdict = 'accept' | 'correct' | 'ignore';
+
+export interface VerdictIn {
+  verdict: Verdict;
+  application_id?: number | null;
+  company_name?: string | null;
+  track?: Track | null;
 }
