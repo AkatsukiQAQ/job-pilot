@@ -1,0 +1,208 @@
+"""The Sources routes: account list, jobs, enable/disable, and job isolation between apps."""
+
+from __future__ import annotations
+
+import sqlite3
+import time
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from jobpilot.domain import CampaignCreate, CampaignKind, SourceHealth
+from jobpilot.settings import Settings
+from jobpilot.store.db import connect, run_migrations
+from jobpilot.store.repo import CampaignRepo, EmailAccountRepo, SourceStateRepo
+from jobpilot.web.app import create_app
+from jobpilot.web.jobs import STATUS_DONE, STATUS_ERROR, JobRunner
+
+
+@pytest.fixture
+def db(settings: Settings) -> sqlite3.Connection:
+    settings.ensure_dirs()
+    conn = connect(settings.db_path)
+    run_migrations(conn)
+    return conn
+
+
+@pytest.fixture
+def client(settings: Settings, tmp_path: Path, db: sqlite3.Connection) -> Iterator[TestClient]:
+    app = create_app(settings, dist_dir=tmp_path / "no-dist")
+    with TestClient(app, base_url="http://127.0.0.1") as c:
+        yield c
+
+
+def seed(db: sqlite3.Connection, *, campaign: bool = True) -> int:
+    if campaign:
+        CampaignRepo(db).add(
+            CampaignCreate(name="Cycle A", kind=CampaignKind.NEWGRAD, region_pack="japan")
+        )
+    account = EmailAccountRepo(db).add("me@example.com", token_ref="acct-test")
+    SourceStateRepo(db).mark_enabled(f"gmail:{account.account_id}")
+    db.commit()
+    return account.account_id
+
+
+def wait_for(client: TestClient, job_id: str, timeout: float = 5.0) -> dict:
+    """Poll a job the way the frontend does, until it leaves the running state."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        body = client.get(f"/api/jobs/{job_id}").json()
+        if body["status"] != "running":
+            return body
+        time.sleep(0.02)
+    raise AssertionError(f"job {job_id} never finished")
+
+
+# ---------------------------------------------------------------------------- listing
+
+
+def test_sources_are_empty_before_any_mailbox(client: TestClient) -> None:
+    assert client.get("/api/sources").json() == []
+
+
+def test_sources_report_health_and_counts(client: TestClient, db: sqlite3.Connection) -> None:
+    account_id = seed(db)
+    body = client.get("/api/sources").json()
+    assert len(body) == 1
+    row = body[0]
+    assert row["account_id"] == account_id
+    assert row["email"] == "me@example.com"
+    assert row["enabled"] is True
+    assert row["backfill_done"] is False
+    assert row["has_cursor"] is False
+    assert row["message_count"] == 0
+    assert row["health"] == SourceHealth.HEALTHY.value
+    assert row["job"] is None
+
+
+# ---------------------------------------------------------------------------- enable / disable
+
+
+def test_disable_then_enable_never_invents_a_sync_time(
+    client: TestClient, db: sqlite3.Connection
+) -> None:
+    account_id = seed(db)
+    off = client.post(f"/api/sources/{account_id}/enabled", json={"enabled": False}).json()
+    assert off["enabled"] is False
+    assert off["health"] == SourceHealth.DISABLED.value
+
+    on = client.post(f"/api/sources/{account_id}/enabled", json={"enabled": True}).json()
+    assert on["enabled"] is True
+    assert on["health"] == SourceHealth.HEALTHY.value
+    # Re-enabling is not a fetch, so it must not claim one happened.
+    assert on["last_sync_at"] is None
+
+
+def test_enabling_an_unknown_account_is_404(client: TestClient, db: sqlite3.Connection) -> None:
+    seed(db)
+    r = client.post("/api/sources/999/enabled", json={"enabled": False})
+    assert r.status_code == 404
+    assert r.json()["detail"]["code"] == "not_found"
+
+
+def test_a_disabled_account_cannot_sync(client: TestClient, db: sqlite3.Connection) -> None:
+    account_id = seed(db)
+    client.post(f"/api/sources/{account_id}/enabled", json={"enabled": False})
+    r = client.post(f"/api/sources/{account_id}/sync", json={})
+    assert r.status_code == 409
+    assert r.json()["detail"]["code"] == "account_disabled"
+
+
+def test_sync_needs_an_active_campaign(client: TestClient, db: sqlite3.Connection) -> None:
+    account_id = seed(db, campaign=False)
+    r = client.post(f"/api/sources/{account_id}/sync", json={})
+    assert r.status_code == 409
+    assert r.json()["detail"]["code"] == "no_active_campaign"
+
+
+# ---------------------------------------------------------------------------- jobs
+
+
+def test_sync_runs_as_a_job_and_reports_its_failure(
+    client: TestClient, db: sqlite3.Connection
+) -> None:
+    """No token is stored, so the worker fails; the job carries the reason, not a 500."""
+    account_id = seed(db)
+    started = client.post(f"/api/sources/{account_id}/sync", json={})
+    assert started.status_code == 202
+    job = started.json()
+    assert job["kind"] == "sync"
+    assert job["status"] == "running"
+
+    finished = wait_for(client, job["job_id"])
+    assert finished["status"] == STATUS_ERROR
+    assert finished["error_code"] == "auth_required"
+
+
+def test_a_second_sync_for_the_same_account_is_refused(
+    client: TestClient, db: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    account_id = seed(db)
+    runner = client.app.state.jobs  # type: ignore[attr-defined]
+    assert isinstance(runner, JobRunner)
+    gate = __import__("threading").Event()
+    runner.start("sync", account_id, lambda job: gate.wait(2) and None)
+    try:
+        r = client.post(f"/api/sources/{account_id}/sync", json={})
+        assert r.status_code == 409
+        assert r.json()["detail"]["code"] == "job_running"
+    finally:
+        gate.set()
+
+
+def test_a_missing_client_secret_is_a_422_not_a_crash(
+    client: TestClient, db: sqlite3.Connection
+) -> None:
+    seed(db)
+    r = client.post("/api/sources/google/auth", json={})
+    assert r.status_code == 422
+    assert r.json()["detail"]["code"] == "client_secret_missing"
+
+
+def test_an_unknown_job_is_404(client: TestClient) -> None:
+    r = client.get("/api/jobs/does-not-exist")
+    assert r.status_code == 404
+
+
+def test_job_state_does_not_leak_between_apps(
+    settings: Settings, tmp_path: Path, db: sqlite3.Connection
+) -> None:
+    """The runner lives on app.state, so a second TestClient starts with an empty slate."""
+    account_id = seed(db)
+    first = create_app(settings, dist_dir=tmp_path / "no-dist")
+    with TestClient(first, base_url="http://127.0.0.1") as c1:
+        job_id = c1.post(f"/api/sources/{account_id}/sync", json={}).json()["job_id"]
+        wait_for(c1, job_id)
+
+    second = create_app(settings, dist_dir=tmp_path / "no-dist")
+    with TestClient(second, base_url="http://127.0.0.1") as c2:
+        assert c2.get(f"/api/jobs/{job_id}").status_code == 404
+        # ... and the account is free to sync again rather than looking busy.
+        assert c2.post(f"/api/sources/{account_id}/sync", json={}).status_code == 202
+
+
+def test_a_running_job_is_attached_to_its_account(
+    client: TestClient, db: sqlite3.Connection
+) -> None:
+    account_id = seed(db)
+    runner = client.app.state.jobs  # type: ignore[attr-defined]
+    gate = __import__("threading").Event()
+    runner.start("sync", account_id, lambda job: gate.wait(2) and None)
+    try:
+        row = next(r for r in client.get("/api/sources").json() if r["account_id"] == account_id)
+        assert row["job"] is not None
+        assert row["job"]["status"] == "running"
+    finally:
+        gate.set()
+
+
+def test_the_runner_records_a_successful_result(client: TestClient, db: sqlite3.Connection) -> None:
+    account_id = seed(db)
+    runner = client.app.state.jobs  # type: ignore[attr-defined]
+    job = runner.start("sync", account_id, lambda j: {"mode": "incremental", "landed": 3})
+    finished = wait_for(client, job.job_id)
+    assert finished["status"] == STATUS_DONE
+    assert finished["result"] == {"mode": "incremental", "landed": 3}
+    assert finished["error"] is None

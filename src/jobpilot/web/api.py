@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from typing import Annotated, Any
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Query, Request
 
 from jobpilot.domain import (
     Application,
@@ -17,14 +17,20 @@ from jobpilot.domain import (
     Campaign,
     CampaignCreate,
     CampaignKind,
+    EventSource,
     EventType,
+    Origin,
     Track,
 )
 from jobpilot.regions import get_region_pack, list_region_packs
 from jobpilot.services import manual, status
+from jobpilot.services import review as review_service
 from jobpilot.settings import Settings
-from jobpilot.store.db import connect, to_iso
+from jobpilot.store.db import to_iso
 from jobpilot.store.repo import ApplicationRepo, CampaignRepo, EventRepo
+from jobpilot.web.deps import Conn, get_conn
+from jobpilot.web.deps import error as _error
+from jobpilot.web.deps import settings_of as _settings
 from jobpilot.web.schemas import (
     ApplicationDetail,
     ApplicationIn,
@@ -39,33 +45,13 @@ from jobpilot.web.schemas import (
     EventOut,
     MetaOut,
     RecentEvent,
+    SourceHealthOut,
     StatusIn,
     UpcomingItem,
 )
+from jobpilot.web.sources import source_health
 
 router = APIRouter(prefix="/api")
-
-
-def get_conn(request: Request) -> Iterator[sqlite3.Connection]:
-    """One connection per request, usable off its creating thread.
-
-    FastAPI runs a sync generator dependency's setup code, the endpoint body, and the teardown
-    code as separate submissions to its threadpool, so the connection can be opened on one worker
-    thread and closed on another; ``check_same_thread=False`` allows that. Each request still gets
-    its own connection.
-    """
-    conn = connect(request.app.state.settings.db_path, check_same_thread=False)
-    try:
-        yield conn
-    finally:
-        conn.close()
-
-
-def _error(status_code: int, code: str, **extra: Any) -> HTTPException:
-    return HTTPException(status_code, {"code": code, **extra})
-
-
-Conn = Annotated[sqlite3.Connection, Depends(get_conn)]
 
 
 def _sql_list(values: Iterable[str]) -> str:
@@ -89,7 +75,9 @@ def _application_sql(review_threshold: float) -> str:
         " (SELECT e.event_type FROM application_event e WHERE e.application_id = a.application_id"
         f"  AND e.event_type NOT IN {_SILENT_TYPES_SQL}"
         f"  AND (e.user_confirmed = 1 OR e.confidence >= {review_threshold})"
-        "  ORDER BY e.occurred_at DESC, e.event_id DESC LIMIT 1) AS last_event_type"
+        "  ORDER BY e.occurred_at DESC, e.event_id DESC LIMIT 1) AS last_event_type,"
+        " (SELECT GROUP_CONCAT(DISTINCT e.source) FROM application_event e"
+        "  WHERE e.application_id = a.application_id) AS event_sources"
         " FROM application a JOIN company c ON c.company_id = a.company_id"
     )
 
@@ -102,7 +90,23 @@ def _row(r: sqlite3.Row, now: datetime) -> dict[str, Any]:
         "company": r["company"],
         "last_event_type": r["last_event_type"],
         "is_ghosted": status.is_ghosted(app, now),
+        "sources": _sources(r["event_sources"], app.origin),
     }
+
+
+def _sources(joined: str | None, origin: Origin) -> list[str]:
+    """Distinct event sources, in enum order. An application with no events yet reports how it
+    was created, so a freshly hand-entered row still shows a badge."""
+    seen = {s for s in (joined or "").split(",") if s}
+    if not seen:
+        return [EventSource.MANUAL.value if origin is Origin.MANUAL else EventSource.SYSTEM.value]
+    return [s.value for s in EventSource if s.value in seen]
+
+
+def _recent_event(r: sqlite3.Row, review_threshold: float) -> RecentEvent:
+    pending = not r["user_confirmed"] and float(r["confidence"]) < review_threshold
+    fields = {k: r[k] for k in r.keys() if k not in {"confidence", "user_confirmed"}}  # noqa: SIM118 - sqlite3.Row has no __contains__
+    return RecentEvent(**fields, needs_review=pending)
 
 
 def _campaign_or_404(conn: sqlite3.Connection, campaign_id: int) -> Campaign:
@@ -120,23 +124,21 @@ def _pack_tz(settings: Settings, region_pack: str | None) -> str:
     return settings.effective_tz(pack_tz)
 
 
-def _settings(request: Request) -> Settings:
-    return request.app.state.settings
-
-
 # ---------------------------------------------------------------------------- meta
 
 
 @router.get("/meta")
 def meta(request: Request, conn: Conn) -> MetaOut:
     active = CampaignRepo(conn).get_active()
+    settings = _settings(request)
     return MetaOut(
         statuses=[s.value for s in ApplicationStatus],
         event_types=[e.value for e in EventType],
         tracks=[t.value for t in Track],
         kinds=[k.value for k in CampaignKind],
         region_packs=list_region_packs(),
-        tz=_pack_tz(_settings(request), active.region_pack if active else None),
+        tz=_pack_tz(settings, active.region_pack if active else None),
+        review_threshold=settings.review_threshold,
     )
 
 
@@ -285,9 +287,11 @@ def dashboard(campaign_id: int, conn: Conn, request: Request) -> DashboardOut:
                     )
                 )
     upcoming.sort(key=lambda u: (not u.overdue, u.due))
+    threshold = _settings(request).review_threshold
     recent = conn.execute(
         "SELECT e.event_id, e.application_id, c.name AS company, e.event_type, e.occurred_at,"
-        " e.summary FROM application_event e JOIN application a ON a.application_id = e.application_id"
+        " e.summary, e.source, e.confidence, e.user_confirmed"
+        " FROM application_event e JOIN application a ON a.application_id = e.application_id"
         " JOIN company c ON c.company_id = a.company_id WHERE a.campaign_id = ?"
         " ORDER BY e.occurred_at DESC, e.event_id DESC LIMIT 20",
         (campaign_id,),
@@ -308,9 +312,13 @@ def dashboard(campaign_id: int, conn: Conn, request: Request) -> DashboardOut:
     return DashboardOut(
         counts_by_status=counts,
         upcoming=upcoming,
-        recent_events=[RecentEvent(**dict(r)) for r in recent],
+        recent_events=[_recent_event(r, threshold) for r in recent],
         deadlines_this_week=int(deadlines_this_week),
         interviews_next_7d=int(interviews_next_7d),
+        # Global on purpose: a message whose company could not be resolved belongs to no
+        # campaign, so filtering by cycle would hide exactly what needs a human.
+        needs_review=review_service.count_pending(conn),
+        sources=[SourceHealthOut(**s) for s in source_health(conn, _settings(request))],
     )
 
 
@@ -322,7 +330,29 @@ def _detail(request: Request, conn: sqlite3.Connection, application_id: int) -> 
     r = conn.execute(sql + " WHERE a.application_id = ?", (application_id,)).fetchone()
     if r is None:
         raise _error(404, "not_found")
-    events = [EventOut(**e.model_dump()) for e in EventRepo(conn).list_for(application_id)]
+    threshold = _settings(request).review_threshold
+    # The mail behind each automatic event, so the timeline can quote its subject and the
+    # review actions know which message to settle.
+    mail = {
+        int(row["event_id"]): (int(row["msg_id"]), row["subject_public"] or row["subject"])
+        for row in conn.execute(
+            "SELECT c.event_id, m.msg_id, m.subject_public, m.subject FROM email_classification c"
+            " JOIN email_message m ON m.msg_id = c.msg_id WHERE c.application_id = ?"
+            " AND c.event_id IS NOT NULL",
+            (application_id,),
+        )
+    }
+    events = []
+    for event in EventRepo(conn).list_for(application_id):
+        msg_id, subject = mail.get(event.event_id, (None, None))
+        events.append(
+            EventOut(
+                **event.model_dump(),
+                needs_review=status.is_pending(event, threshold),
+                msg_id=msg_id,
+                email_subject=subject,
+            )
+        )
     return ApplicationDetail(**_row(r, datetime.now(UTC)), events=events)
 
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime
+from typing import Any, Literal
 
 from pydantic import AwareDatetime, BaseModel, Field, field_validator
 
@@ -39,6 +40,10 @@ class MetaOut(BaseModel):
     kinds: list[str]
     region_packs: list[str]
     tz: str
+    # Below this confidence an automatic event waits for a verdict. The frontend reads it here
+    # rather than repeating the number, so a changed JOBPILOT_REVIEW_THRESHOLD cannot leave the
+    # two disagreeing about which events carry a review tag.
+    review_threshold: float
 
 
 class CampaignIn(BaseModel):
@@ -128,6 +133,11 @@ class EventOut(BaseModel):
     summary: str | None
     confidence: float
     user_confirmed: bool
+    # True while an automatic event still waits for a verdict; such an event is shown with a
+    # review tag and contributes nothing to the application's status.
+    needs_review: bool = False
+    msg_id: int | None = None  # the mail this event came from, for the review actions
+    email_subject: str | None = None  # scrubbed subject, shown as a quote under the event
 
 
 class ApplicationRow(BaseModel):
@@ -147,6 +157,9 @@ class ApplicationRow(BaseModel):
     deadline_at: datetime | None
     job_url: str | None
     is_ghosted: bool
+    # Every source this application has heard from, for the pipeline badge. A hand-entered row
+    # with no events yet still reports ['manual'].
+    sources: list[EventSource] = []
 
 
 class ApplicationDetail(ApplicationRow):
@@ -175,6 +188,17 @@ class RecentEvent(BaseModel):
     event_type: EventType
     occurred_at: datetime
     summary: str | None
+    source: EventSource
+    needs_review: bool = False
+
+
+class SourceHealthOut(BaseModel):
+    """One dot on the board's source-health strip."""
+
+    account_id: int
+    email: str
+    health: str
+    last_sync_at: datetime | None
 
 
 class DashboardOut(BaseModel):
@@ -183,6 +207,8 @@ class DashboardOut(BaseModel):
     recent_events: list[RecentEvent]
     deadlines_this_week: int
     interviews_next_7d: int
+    needs_review: int
+    sources: list[SourceHealthOut]
 
 
 class DeleteOut(BaseModel):
@@ -192,3 +218,83 @@ class DeleteOut(BaseModel):
 class CampaignDeleteOut(BaseModel):
     deleted_applications: int
     deleted_events: int
+
+
+# ---------------------------------------------------------------------------- sources
+
+
+class JobOut(BaseModel):
+    job_id: str
+    kind: str  # 'auth' | 'sync'
+    account_id: int | None
+    status: str  # 'running' | 'done' | 'error'
+    progress: dict[str, Any] = {}
+    result: dict[str, Any] | None = None
+    error: str | None = None
+    error_code: str | None = None
+    started_at: str
+    finished_at: str | None = None
+
+
+class SourceOut(BaseModel):
+    account_id: int
+    email: str
+    label: str | None
+    enabled: bool
+    backfill_done: bool
+    has_cursor: bool
+    message_count: int
+    last_sync_at: datetime | None
+    health: str  # SourceHealth value
+    last_error: str | None
+    data_as_of: datetime | None
+    job: JobOut | None = None
+
+
+class AuthIn(BaseModel):
+    login_hint: str | None = Field(default=None, max_length=320)
+    label: str | None = Field(default=None, max_length=120)
+
+
+class SyncIn(BaseModel):
+    backfill_days: int | None = Field(default=None, ge=1, le=3650)
+
+
+class EnabledIn(BaseModel):
+    enabled: bool
+
+
+# ---------------------------------------------------------------------------- review queue
+
+
+class ReviewCandidate(BaseModel):
+    application_id: int
+    company: str
+    role: str | None
+
+
+class ReviewItemOut(BaseModel):
+    msg_id: int
+    account_id: int
+    account_email: str
+    subject: str
+    from_domain: str | None
+    received_at: str
+    category: str
+    confidence: float
+    company: str | None
+    stage: str | None
+    review_reason: str | None
+    application_id: int | None
+    candidates: list[ReviewCandidate]
+
+
+class ReviewCountOut(BaseModel):
+    count: int
+
+
+class VerdictIn(BaseModel):
+    verdict: Literal["accept", "correct", "ignore"]
+    application_id: int | None = None
+    company_name: str | None = Field(default=None, max_length=200)
+    track: Track | None = None

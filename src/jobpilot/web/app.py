@@ -13,6 +13,9 @@ from jobpilot import get_version
 from jobpilot.settings import Settings
 from jobpilot.store.db import connect, run_migrations
 from jobpilot.web.api import router
+from jobpilot.web.jobs import JobRunner
+from jobpilot.web.review import router as review_router
+from jobpilot.web.sources import router as sources_router
 
 # <repo>/frontend/dist when running from a checkout; absent in an installed wheel (step 7 revisits).
 DIST_DIR = Path(__file__).resolve().parents[3] / "frontend" / "dist"
@@ -49,7 +52,12 @@ def create_app(
         allowed_hosts=list(dict.fromkeys([*LOOPBACK_HOSTS, settings.host, effective_host])),
     )
     app.state.settings = settings
+    # Per-application, never a module global: the tests build several apps in one process and
+    # shared job state would leak from one TestClient into the next.
+    app.state.jobs = JobRunner()
     app.include_router(router)
+    app.include_router(sources_router)
+    app.include_router(review_router)
 
     dist = dist_dir.resolve()
     if (dist / "index.html").is_file():
