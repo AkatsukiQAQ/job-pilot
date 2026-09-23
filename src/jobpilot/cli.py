@@ -394,6 +394,16 @@ def sync_cmd(
             help="Re-run the rules over mail already stored. Makes no Gmail request.",
         ),
     ] = False,
+    reset_auto: Annotated[
+        bool,
+        typer.Option(
+            "--reset-auto",
+            help="Delete everything the rules created, then re-run them. Keeps manual rows.",
+        ),
+    ] = False,
+    yes: Annotated[
+        bool, typer.Option("--yes", help="Skip the confirmation prompt of --reset-auto.")
+    ] = False,
 ) -> None:
     """Fetch new mail and turn it into applications and events.
 
@@ -408,7 +418,18 @@ def sync_cmd(
     if campaign is None:
         raise _fail("no active campaign; run `jobpilot campaign add` first")
 
-    if reclassify:
+    if reset_auto:
+        counts = gmail_sync.count_auto(conn)
+        console.print(
+            f"this deletes {counts.applications} auto applications, {counts.events} of their"
+            f" events and {counts.companies} companies, and forgets {counts.classifications}"
+            " verdicts. Manual applications stay."
+        )
+        if not yes and not typer.confirm("continue?"):
+            raise typer.Exit(1)
+        gmail_sync.reset_auto(conn)
+
+    if reclassify or reset_auto:
         target = _accounts_to_sync(conn, account)[0] if account else None
         outcome = gmail_sync.reclassify_account(
             conn, settings=s, rs=rs, campaign=campaign, account=target

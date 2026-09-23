@@ -2,6 +2,7 @@
 // Not built on useApplicationMutation: that helper assumes every mutation returns an
 // ApplicationDetail, and none of these do.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useState } from 'react';
 import { fetchJson, postJson } from '@/lib/api';
 import type { JobOut, SourceOut } from '@/lib/types';
 
@@ -12,16 +13,33 @@ export function useSources() {
   return useQuery({ queryKey: ['sources'], queryFn: () => fetchJson<SourceOut[]>('/api/sources') });
 }
 
-/** Poll one job while it runs. A 404 means the server restarted and forgot it: stop polling. */
+/** Poll one job while it runs. A 404 means the server restarted and forgot it: stop polling.
+ *
+ *  The refresh belongs to the *end* of the job, not to its start: authorising adds a mailbox
+ *  and a backfill fills the board, and neither exists yet when the POST returns. Nothing else
+ *  would fetch it either -- the query client does not refetch on window focus, so without this
+ *  the user comes back from the Google consent tab to a page that still says "no mailboxes". */
 export function useJob(jobId: string | null) {
-  return useQuery({
+  const qc = useQueryClient();
+  const [settled, setSettled] = useState<string | null>(null);
+  const query = useQuery({
     queryKey: ['jobs', jobId],
     queryFn: () => fetchJson<JobOut>(`/api/jobs/${jobId}`),
     enabled: jobId !== null,
     retry: false,
-    refetchInterval: (query) =>
-      query.state.data?.status === 'running' ? JOB_POLL_MS : false,
+    refetchInterval: (q) => (q.state.data?.status === 'running' ? JOB_POLL_MS : false),
   });
+
+  const status = query.data?.status;
+  useEffect(() => {
+    if (!jobId || !status || status === 'running' || settled === jobId) return;
+    setSettled(jobId);
+    void qc.invalidateQueries({ queryKey: ['sources'] });
+    void qc.invalidateQueries({ queryKey: ['campaigns'] });
+    void qc.invalidateQueries({ queryKey: ['review'] });
+  }, [jobId, status, settled, qc]);
+
+  return query;
 }
 
 /** Everything a finished job may have changed: mailboxes, the board, the review queue. */

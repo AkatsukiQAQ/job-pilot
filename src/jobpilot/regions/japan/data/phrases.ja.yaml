@@ -380,6 +380,22 @@ items:
     source_url: null
 
   # ---------------------------------------------------------------- portal stubs and reminders
+  - phrase: 'マイページ(へ|に)(メッセージ|ご連絡)を?(お送り|送信|ご連絡)'
+    category: portal_update
+    weight: 2.5
+    regex: true
+    scope: any
+    event_type: portal_check_required
+    verified: true
+    source_url: https://i-web-ats.humanage.co.jp/about/
+  - phrase: 'ログインして(内容を)?(ご確認|確認)'
+    category: portal_update
+    weight: 2.0
+    regex: true
+    scope: body
+    event_type: portal_check_required
+    verified: true
+    source_url: https://i-web-ats.humanage.co.jp/about/
   - phrase: 'マイページ(をご確認|にログイン|よりご確認)'
     category: portal_update
     weight: 2.5
@@ -521,13 +537,20 @@ items:
     scope: body
     verified: true
     source_url: https://marugotoinc.jp/blog/followmail/
-  - phrase: '(採用(担当|チーム|グループ|事務局)|人事(部|課)?|新卒採用|採用事務局)'
+  - phrase: '(採用(担当(者|係)?|チーム|グループ|事務局|本部|センター|プロジェクトチーム)|人事(本部|部|課)?|新卒採用|採用事務局)'
     category: display_name_noise
     weight: 1.0
     regex: true
     scope: any
     verified: true
     source_url: https://www.r-agent.com/business/knowhow/article/3977/
+  - phrase: '(担当者?係?|事務局|送信専用|リクルーター(チーム)?|採用情報)'
+    category: display_name_noise
+    weight: 1.0
+    regex: true
+    scope: any
+    verified: false
+    source_url: null
   - phrase: 'こちら'
     category: generic_anchor
     weight: 1.0

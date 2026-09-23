@@ -8,6 +8,7 @@ import {
   ClipboardCheck,
   ExternalLink,
   FileText,
+  Pencil,
   StickyNote,
   Trash2,
   Users,
@@ -29,6 +30,7 @@ import {
   useDeleteApplication,
   useDeleteEvent,
   useMeta,
+  useRenameCompany,
   useSetStatus,
   useUpdateApplication,
   useUpdateEvent,
@@ -203,6 +205,7 @@ export function ApplicationPage() {
   const update = useUpdateApplication(id);
   const verdict = useVerdict();
   const del = useDeleteApplication(id);
+  const rename = useRenameCompany();
   const delEvent = useDeleteEvent(id);
   const [editing, setEditing] = useState(false);
   const [editingFields, setEditingFields] = useState(false);
@@ -213,6 +216,8 @@ export function ApplicationPage() {
   const [deletingEventId, setDeletingEventId] = useState<number | null>(null);
   const [editingEventId, setEditingEventId] = useState<number | null>(null);
   const [noteText, setNoteText] = useState(() => q.data?.notes ?? '');
+  const [renaming, setRenaming] = useState(false);
+  const [companyName, setCompanyName] = useState('');
   const tz = current?.tz ?? meta.data?.tz ?? 'UTC';
   const ready = Boolean(meta.data) && loaded;
 
@@ -322,7 +327,54 @@ export function ApplicationPage() {
               <div className="text-[11px] font-semibold uppercase tracking-[0.12em] text-ink-500">
                 {t('application.eyebrow')} · {campaignName}
               </div>
-              <h1 className="serif mt-0.5 text-3xl font-medium tracking-tight text-ink-900">{app.company}</h1>
+              {renaming ? (
+                <form
+                  className="mt-1 flex flex-wrap items-center gap-2"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const name = companyName.trim();
+                    if (!name || name === app.company) return setRenaming(false);
+                    rename.mutate(
+                      { companyId: app.company_id, name },
+                      {
+                        onSuccess: () => {
+                          setRenaming(false);
+                          toast.show(t('toast.company_renamed'));
+                        },
+                      },
+                    );
+                  }}
+                >
+                  <input
+                    className={inputClass}
+                    style={{ width: 'auto' }}
+                    value={companyName}
+                    autoFocus
+                    aria-label={t('application.company.rename')}
+                    onChange={(e) => setCompanyName(e.target.value)}
+                  />
+                  <Button size="sm" type="submit" disabled={rename.isPending}>{t('common.save')}</Button>
+                  <Button size="sm" variant="ghost" onClick={() => setRenaming(false)}>{t('common.cancel')}</Button>
+                  <span className="basis-full text-[11px] text-ink-500">{t('application.company.rename.hint')}</span>
+                </form>
+              ) : (
+                <div className="mt-0.5 flex items-center gap-2">
+                  <h1 className="serif text-3xl font-medium tracking-tight text-ink-900">{app.company}</h1>
+                  <button
+                    type="button"
+                    title={t('application.company.rename')}
+                    aria-label={t('application.company.rename')}
+                    className="rounded-lg p-1 text-ink-400 hover:bg-cream-200 hover:text-ink-700"
+                    onClick={() => {
+                      setCompanyName(app.company);
+                      setRenaming(true);
+                    }}
+                  >
+                    <Pencil size={14} />
+                  </button>
+                </div>
+              )}
+              {rename.isError ? <Alert tone="error">{apiMessage(t, rename.error)}</Alert> : null}
               <div className="mt-2 flex flex-wrap items-center gap-2">
                 {app.role ? <span className="text-sm text-ink-700">{app.role}</span> : null}
                 <Pill>{t(`track.${app.track}`)}</Pill>

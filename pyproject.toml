@@ -66,6 +66,9 @@ ignore = ["E501"]                            # long source_url comments in regio
 # full-width punctuation real Japanese and Chinese mail uses. RUF001 flags those as lookalikes
 # of ASCII, which is exactly what makes them realistic here.
 "tests/fakes/mails.py" = ["RUF001"]
+# Same reason: these assert on sender display names exactly as Japanese mail writes them,
+# bracketed legal forms included -- and the brackets are half the point of the test.
+"tests/test_resolve.py" = ["RUF001"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["jobpilot"]

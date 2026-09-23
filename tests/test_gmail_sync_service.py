@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -13,15 +14,20 @@ from jobpilot.domain import (
     CampaignCreate,
     CampaignKind,
     EmailAccount,
+    EventType,
     SourceHealth,
+    Track,
 )
-from jobpilot.services import gmail_sync
+from jobpilot.services import gmail_sync, manual
 from jobpilot.settings import Settings
 from jobpilot.store.repo import (
+    ApplicationRepo,
     CampaignRepo,
     ClassificationRepo,
+    CompanyRepo,
     EmailAccountRepo,
     EmailRepo,
+    EventRepo,
     RuleRepo,
     SourceStateRepo,
 )
@@ -356,6 +362,55 @@ def test_reclassify_leaves_decided_messages_alone(
     after = ClassificationRepo(conn).get(stored.msg_id)
     assert after is not None
     assert after.user_verdict == "rejected"
+
+
+def test_reset_auto_clears_what_the_rules_built_and_keeps_what_the_user_did(
+    conn, settings: Settings, account, rs, campaign
+) -> None:
+    """Rules that read a message differently cannot repair rows an earlier reading wrote."""
+    mine = manual.add_application(
+        conn, campaign_id=campaign.campaign_id, company_name="Handmade", track=Track.NEWGRAD
+    )[0]
+    manual.log_event(
+        conn,
+        application_id=mine.application_id,
+        event_type=EventType.INTERVIEW,
+        occurred_at=datetime(2026, 4, 1, tzinfo=UTC),
+    )
+    svc = service(
+        [ats_message("m1", subject="Thank you for applying to Acme", body="Thanks for applying.")]
+    )
+    sync(conn, settings, account, svc, rs, campaign)
+    assert conn.execute("SELECT COUNT(*) FROM application WHERE origin = 'auto'").fetchone()[0] == 1
+
+    counts = gmail_sync.reset_auto(conn)
+    assert counts.applications == 1
+    assert conn.execute("SELECT COUNT(*) FROM application").fetchone()[0] == 1
+    assert ApplicationRepo(conn).get(mine.application_id) is not None
+    assert len(EventRepo(conn).list_for(mine.application_id)) == 1
+    assert CompanyRepo(conn).get_by_norm("acme") is None
+    # The message itself is untouched, which is what makes the rebuild free.
+    assert EmailRepo(conn).get_by_gmail_id(account.account_id, "m1") is not None
+
+    gmail_sync.reclassify_account(
+        conn, settings=settings, rs=rs, campaign=campaign, account=account
+    )
+    assert conn.execute("SELECT COUNT(*) FROM application WHERE origin = 'auto'").fetchone()[0] == 1
+
+
+def test_reset_auto_keeps_a_verdict_that_was_about_a_manual_row(
+    conn, settings: Settings, account, rs, campaign
+) -> None:
+    """An "ignore" on a message that was never attached is still the user's decision."""
+    svc = service([ats_message("m1", subject="Newsletter", body="Nothing to see.")])
+    sync(conn, settings, account, svc, rs, campaign)
+    stored = EmailRepo(conn).get_by_gmail_id(account.account_id, "m1")
+    assert stored is not None
+    ClassificationRepo(conn).set_verdict(stored.msg_id, "rejected")
+
+    gmail_sync.reset_auto(conn)
+    after = ClassificationRepo(conn).get(stored.msg_id)
+    assert after is not None and after.user_verdict == "rejected"
 
 
 # ---------------------------------------------------------------------------- read-only guard

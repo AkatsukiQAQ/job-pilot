@@ -210,6 +210,32 @@ def test_patch_application(client: TestClient) -> None:
     assert missing.json()["detail"]["code"] == "not_found"
 
 
+def test_rename_company_moves_every_application_of_that_company(client: TestClient) -> None:
+    """An automatic row is named after whatever the first mail called the employer."""
+    campaign_id = client.post(
+        "/api/campaigns", json={"name": "rename-camp", "kind": "other", "region_pack": "global_en"}
+    ).json()["campaign_id"]
+    first = client.post(
+        "/api/applications",
+        json={"campaign_id": campaign_id, "company_name": "Acme Inc.", "track": "other"},
+    ).json()
+    second = client.post(
+        "/api/applications",
+        json={"campaign_id": campaign_id, "company_name": "Acme Inc.", "track": "intern"},
+    ).json()
+    assert first["company_id"] == second["company_id"]
+
+    r = client.patch(f"/api/companies/{first['company_id']}", json={"name": "Acme"})
+    assert r.status_code == 200
+    assert r.json()["name"] == "Acme"
+    rows = client.get(f"/api/campaigns/{campaign_id}/applications").json()
+    assert {row["company"] for row in rows} == {"Acme"}
+
+    assert client.patch("/api/companies/999", json={"name": "X"}).status_code == 404
+    blank = client.patch(f"/api/companies/{first['company_id']}", json={"name": "  "})
+    assert blank.status_code == 422
+
+
 def test_delete_application(client: TestClient, settings: Settings) -> None:
     campaign_id = client.post(
         "/api/campaigns", json={"name": "del-camp", "kind": "other", "region_pack": "global_en"}

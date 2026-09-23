@@ -88,6 +88,23 @@ def test_looks_like_person_rejects_ambiguous_shapes(rs) -> None:
         )
 
 
+def test_one_matching_word_is_enough_when_naming_a_company(rs) -> None:
+    """Deciding whether a display name may become a company is the opposite trade to aliasing.
+
+    A nickname in the address ("jan.doe" for "Janet Doe") does not spell the name, but it still
+    says "a person wrote this". Being wrong here only sends the message to the review queue,
+    while being wrong when aliasing would erase a company from the e-mail search.
+    """
+    tokens = rs.suffix_tokens()
+    args = {"address": "jan.doe@nimbus.example", "suffix_tokens": tokens}
+    assert not pii.looks_like_person("Janet Doe", **args)
+    assert pii.looks_like_person("Janet Doe", **args, require_all=False)
+    # The company's own mailbox does not repeat the company name, so it stays a company.
+    assert not pii.looks_like_person(
+        "Nimbus Labs", address="jobs@nimbus.example", suffix_tokens=tokens, require_all=False
+    )
+
+
 def test_empty_values_pass_through(conn: sqlite3.Connection) -> None:
     assert pii.scrub_text(conn, None) == ""
     assert pii.scrub_name(conn, None) is None

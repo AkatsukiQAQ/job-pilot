@@ -556,6 +556,74 @@ def _classify_pending(
     report()
 
 
+# The classification rows a reset touches: the ones whose application is about to disappear.
+# A verdict on a hand-entered application still stands, and so does an "ignore" on a message
+# that was never attached to anything.
+_RESET_SCOPE = "application_id IN (SELECT application_id FROM application WHERE origin = 'auto')"
+# A company nobody applied to and that is not the user's employer is one this pass invented.
+_ORPHAN_COMPANY = (
+    "c.is_current_employer = 0 AND NOT EXISTS"
+    " (SELECT 1 FROM application a WHERE a.company_id = c.company_id AND a.origin != 'auto')"
+)
+
+
+@dataclass
+class ResetCounts:
+    """What ``reset_auto`` is about to remove, or has removed."""
+
+    applications: int = 0
+    events: int = 0
+    companies: int = 0
+    classifications: int = 0
+
+
+def count_auto(conn: sqlite3.Connection) -> ResetCounts:
+    """Dry run of reset_auto, for the confirmation prompt."""
+    one = conn.execute(
+        "SELECT (SELECT COUNT(*) FROM application WHERE origin = 'auto') AS applications,"
+        " (SELECT COUNT(*) FROM application_event e JOIN application a USING (application_id)"
+        "  WHERE a.origin = 'auto') AS events,"
+        f" (SELECT COUNT(*) FROM email_classification WHERE {_RESET_SCOPE}) AS classifications,"
+        f" (SELECT COUNT(*) FROM company c WHERE {_ORPHAN_COMPANY}) AS companies"
+    ).fetchone()
+    return ResetCounts(
+        applications=int(one["applications"]),
+        events=int(one["events"]),
+        companies=int(one["companies"]),
+        classifications=int(one["classifications"]),
+    )
+
+
+def reset_auto(conn: sqlite3.Connection) -> ResetCounts:
+    """Delete everything the rules created, so the next pass can build it again.
+
+    Tuning the region packs changes how a message is read, but not the rows an earlier reading
+    already wrote: a company named after a recruiter stays named after them for good. This is
+    the undo for that, and it is deliberately blunt -- what it removes is exactly what a re-run
+    reproduces.
+
+    Hand-entered applications, their events and every message body are left alone. Human
+    verdicts are cleared along with the rows they were about, because a verdict that points at a
+    deleted application would otherwise make the pipeline skip that message forever.
+    """
+    counts = count_auto(conn)
+    with transaction(conn):
+        conn.execute(
+            "UPDATE email_classification SET application_id = NULL, event_id = NULL,"
+            f" user_verdict = NULL, needs_review = 0, review_reason = NULL WHERE {_RESET_SCOPE}"
+        )
+        conn.execute("DELETE FROM application WHERE origin = 'auto'")
+        conn.execute(f"DELETE FROM company AS c WHERE {_ORPHAN_COMPANY}")
+        # One audit row for the whole sweep: the per-row deletes are a bulk statement, and what
+        # is worth keeping is that a reset happened and how much it took with it.
+        conn.execute(
+            "INSERT INTO audit_log(actor, action, table_name, row_id, before_json, source)"
+            " VALUES ('user', 'application.reset_auto', 'application', NULL, ?, 'cli')",
+            (json.dumps(counts.__dict__, sort_keys=True),),
+        )
+    return counts
+
+
 def reclassify_account(
     conn: sqlite3.Connection,
     *,
@@ -610,13 +678,16 @@ __all__ = [
     "MODE_INCREMENTAL",
     "MODE_RECLASSIFY",
     "MODE_RESYNC",
+    "ResetCounts",
     "SyncOutcome",
     "SyncProgress",
+    "count_auto",
     "get_service",
     "load_rule_set",
     "own_addresses",
     "reclassify_account",
     "register_account",
+    "reset_auto",
     "source_key",
     "sync_account",
 ]

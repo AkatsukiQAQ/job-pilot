@@ -117,3 +117,48 @@ def test_bracketed_subject_prefix_yields_the_company(rs) -> None:
     # A prefix naming the platform itself is not a company.
     assert resolve.company_from_subject(rs, "【ONE CAREER】新着のお知らせ") is None
     assert resolve.company_from_subject(rs, "no brackets here") is None
+
+
+def test_stacked_role_words_all_come_off(rs) -> None:
+    """One pass strips only the leftmost match of the alternation, so this needs several."""
+    assert resolve.clean_display_name(rs, "Acme 新卒採用担当") == "Acme"
+    assert resolve.clean_display_name(rs, "Acme人事本部（送信専用）") == "Acme"
+    assert resolve.clean_display_name(rs, "Acme 採用担当係") == "Acme"
+
+
+def test_legal_forms_leave_the_display_name_too(rs) -> None:
+    assert resolve.clean_display_name(rs, "株式会社Acme") == "Acme"
+    # The parentheses of a bracketed legal form must go with it, not before it.
+    assert resolve.clean_display_name(rs, "Acme（株）新卒採用事務局") == "Acme"
+    # What follows a legal form is the sender's department, not another company.
+    assert resolve.clean_display_name(rs, "Acme株式会社 ピープルチーム 採用担当") == "Acme"
+
+
+def test_a_company_name_that_merely_contains_a_role_word_survives(rs) -> None:
+    """The role words are substrings of real company names, so they cannot stand alone."""
+    assert resolve.clean_display_name(rs, "チームラボ") == "チームラボ"
+    assert resolve.clean_display_name(rs, "My CareerID運営事務局") == "My CareerID運営"
+
+
+def test_a_person_before_a_separator_leaves_the_company_behind(rs) -> None:
+    assert resolve.clean_display_name(rs, "Jane Doe - Acme") == "Acme"
+    assert resolve.clean_display_name(rs, "山田 太郎｜Acme 採用担当") == "Acme"
+    # Without a person in front, the first segment is the company and the rest is its structure.
+    assert resolve.clean_display_name(rs, "Acme - Tokyo") == "Acme"
+
+
+def test_display_name_keeps_the_punctuation_companies_write(rs) -> None:
+    assert resolve.clean_display_name(rs, "Acme M&O（株）") == "Acme M&O"
+    assert resolve.clean_display_name(rs, "Trip.com") == "Trip.com"
+
+
+def test_latin_spelling_wins_when_a_mail_offers_both(rs) -> None:
+    assert resolve.pick_company_name(["エーシーエムイー", "Acme Inc."]) == "Acme Inc."
+    assert resolve.pick_company_name(["エーシーエムイー"]) == "エーシーエムイー"
+    assert resolve.pick_company_name([]) is None
+
+
+def test_only_a_legal_form_proves_a_subject_prefix_is_a_company(rs) -> None:
+    assert resolve.has_legal_form(rs, "Acme Inc.") is True
+    assert resolve.has_legal_form(rs, "株式会社Acme") is True
+    assert resolve.has_legal_form(rs, "重要") is False

@@ -84,6 +84,15 @@ items:
     source_url: https://support.hackerrank.com/articles/1258426835-best-practices-for-email-delivery-and-bounce-management
 
   # ---------------------------------------------------------------- scheduling / meetings
+  - rule_id: spir_from
+    from_pattern: '@spirinc\.com$'
+    platform: spir
+    category: unknown
+    gate: true
+    company_from: none
+    verified: false  # vendor domain seen in the wild; no vendor page documents the address
+    source_url: null
+
   - rule_id: calendly_from
     from_pattern: '@calendly\.com$'
     platform: calendly

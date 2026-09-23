@@ -114,6 +114,29 @@ def test_reclassify_makes_no_gmail_call(
     assert len(svc.get_calls) + len(svc.list_calls) == calls_before
 
 
+def test_reset_auto_asks_before_deleting_and_then_rebuilds(
+    runner: CliRunner, db, seeded, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    svc = fake_service(ats_message("m1", "Thank you for applying to Acme", "Thanks for applying."))
+    monkeypatch.setattr(cli.gmail_sync, "get_service", lambda store, account: svc)
+    assert runner.invoke(cli.app, ["sync"]).exit_code == 0
+
+    declined = runner.invoke(cli.app, ["sync", "--reset-auto"], input="n\n")
+    assert declined.exit_code == 1
+    assert "this deletes 1 auto applications" in declined.output
+    assert db.execute("SELECT COUNT(*) FROM application").fetchone()[0] == 1
+
+    monkeypatch.setattr(cli.gmail_sync, "get_service", _no_gmail)
+    result = runner.invoke(cli.app, ["sync", "--reset-auto", "--yes"])
+    assert result.exit_code == 0, result.output
+    assert "classified 1" in result.output
+    assert db.execute("SELECT COUNT(*) FROM application").fetchone()[0] == 1
+
+
+def _no_gmail(store: Any, account: Any) -> Any:  # pragma: no cover - must never run
+    raise AssertionError("--reset-auto must not touch Gmail")
+
+
 def test_senders_groups_the_mailbox(
     runner: CliRunner, db, seeded, monkeypatch: pytest.MonkeyPatch
 ) -> None:

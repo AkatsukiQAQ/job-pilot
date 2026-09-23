@@ -89,6 +89,25 @@ class ApplicationIn(BaseModel):
         return _validate_url(v)
 
 
+class CompanyPatch(BaseModel):
+    """Rename a company. The display name only: matching runs on name_norm, which stays."""
+
+    name: str = Field(min_length=1, max_length=200)
+
+    @field_validator("name")
+    @classmethod
+    def _strip_name(cls, v: str) -> str:
+        v = v.strip()
+        if not v:
+            raise ValueError("name must not be blank")
+        return v
+
+
+class CompanyOut(BaseModel):
+    company_id: int
+    name: str
+
+
 class ApplicationPatch(BaseModel):
     company_name: str = Field(min_length=1, max_length=200)
     role: str | None = Field(default=None, max_length=200)
@@ -144,6 +163,7 @@ class ApplicationRow(BaseModel):
     application_id: int
     campaign_id: int
     company: str
+    company_id: int  # the rename target; the name above is shared by every row of this company
     role: str | None
     track: Track
     auto_status: ApplicationStatus

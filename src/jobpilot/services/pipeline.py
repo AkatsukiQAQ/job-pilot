@@ -18,7 +18,7 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from jobpilot.classify import extract, phrases
+from jobpilot.classify import extract, phrases, pii
 from jobpilot.classify.rules import RuleSet, SenderHit, UrlHit, match_sender, match_urls
 from jobpilot.classify.rules import phrase_rule_id as _phrase_rule_id
 from jobpilot.connectors.gmail.parse import get_body_urls
@@ -82,7 +82,9 @@ FLOOR_CONFIDENCE = 0.40
 DEMOTION_MIN_VERDICTS = 20
 DEMOTION_PRECISION = 0.90
 
-NEXT_ACTION_PORTAL = "portal_check"
+# Lives in status.py because the status engine has to know which to-do means "the ball is with
+# the user" (services/status.is_ghosted); re-exported here for the callers that write it.
+NEXT_ACTION_PORTAL = status.NEXT_ACTION_PORTAL
 
 
 @dataclass
@@ -137,14 +139,7 @@ def needs_full(
     """
     if _is_self_sent(message, own_addresses):
         return False
-    sender = match_sender(
-        rs,
-        from_addr=message.from_addr,
-        from_name=message.from_name,
-        reply_to_addr=message.reply_to_addr,
-        sender_addr=message.sender_addr,
-        subject=message.subject,
-    )
+    sender = _sender_hit(rs, message)
     if sender is not None and sender.rule.gate:
         return True
     if any(hit.rule.gate for hit in match_urls(rs, get_body_urls(message.snippet))):
@@ -164,20 +159,63 @@ def _is_self_sent(
     return bool(address and address in own_addresses) or "SENT" in message.label_ids
 
 
-def _company_text(
+def _sender_hit(rs: RuleSet, message: EmailMessage | EmailMessageCreate) -> SenderHit | None:
+    return match_sender(
+        rs,
+        from_addr=message.from_addr,
+        from_name=message.from_name,
+        reply_to_addr=message.reply_to_addr,
+        sender_addr=message.sender_addr,
+        subject=message.subject,
+    )
+
+
+def _text_body(message: EmailMessage) -> str | None:
+    """The most text there is to read. Most messages are only ever fetched as metadata, and the
+    snippet is all the body they have; scoring only the subject would waste what we do hold."""
+    return message.body_text or message.snippet
+
+
+def _company_names(
     rs: RuleSet, message: EmailMessage | EmailMessageCreate, sender: SenderHit | None
-) -> str | None:
-    """The company as this message names it; never the sender domain of a relay."""
-    if sender is not None:
-        if sender.rule.company:
-            return sender.rule.company
-        if sender.rule.company_from == "subject":
-            return resolve.company_from_subject(rs, message.subject)
-        if sender.rule.company_from == "display_name":
-            return resolve.clean_display_name(rs, message.from_name)
-        if sender.rule.relay:
-            return resolve.company_from_subject(rs, message.subject)
-    return resolve.clean_display_name(rs, message.from_name)
+) -> list[str]:
+    """Every spelling of the company this message offers, best first.
+
+    Two names are never taken. A relay's display name and domain belong to the platform, so only
+    its subject convention counts. And a display name that reads as a person names the recruiter,
+    not the employer: taking it would split one company into a row per person who writes. Such a
+    message goes to the review queue instead, where one verdict teaches the sender domain.
+    """
+    if sender is not None and sender.rule.company:
+        return [sender.rule.company]
+
+    subject_name = resolve.company_from_subject(rs, message.subject)
+    if sender is not None and (sender.rule.relay or sender.rule.company_from == "subject"):
+        return [subject_name] if subject_name else []
+
+    display = resolve.clean_display_name(rs, message.from_name)
+    person = pii.looks_like_person(
+        message.from_name or "",
+        address=message.from_addr,
+        suffix_tokens=rs.suffix_tokens(),
+        require_all=False,
+    ) or resolve.looks_like_mailbox_handle(message.from_name or "", message.from_addr)
+    if display and (person or resolve.is_platform_name(rs, display)):
+        display = None
+
+    out = [n for n in (display,) if n]
+    # A bracketed subject prefix is only a company when it says so itself or agrees with the
+    # display name: real inboxes put "important", "closing soon" and a seat count in there too.
+    if subject_name and (
+        resolve.has_legal_form(rs, subject_name)
+        or (
+            display
+            and resolve.normalize_company_name(subject_name, rs.suffixes)
+            == resolve.normalize_company_name(display, rs.suffixes)
+        )
+    ):
+        out.append(subject_name)
+    return out
 
 
 def classify_message(
@@ -189,16 +227,9 @@ def classify_message(
     demoted: frozenset[str] = frozenset(),
 ) -> tuple[EmailClassificationCreate, phrases.PhraseResult]:
     """Pure rules-and-phrases verdict for one stored message."""
-    sender = match_sender(
-        rs,
-        from_addr=message.from_addr,
-        from_name=message.from_name,
-        reply_to_addr=message.reply_to_addr,
-        sender_addr=message.sender_addr,
-        subject=message.subject,
-    )
+    sender = _sender_hit(rs, message)
     url_hits = match_urls(rs, message.body_urls)
-    result = phrases.score(rs.phrases, subject=message.subject, body=message.body_text)
+    result = phrases.score(rs.phrases, subject=message.subject, body=_text_body(message))
 
     if _is_self_sent(message, own_addresses):
         return (
@@ -252,7 +283,7 @@ def classify_message(
             category=resolved,
             confidence=round(confidence, 3),
             method=ClassifyMethod.RULE,
-            company=_company_text(rs, message, sender),
+            company=resolve.pick_company_name(_company_names(rs, message, sender)),
             company_slug=_slug(sender, url_hits),
             ats=sender.rule.platform
             if sender
@@ -435,12 +466,12 @@ def process_message(
 
         employer_domain = _employer_domain(rs, message, create, result)
         resolution = _resolve(conn, rs, create, domain=employer_domain)
-        company_id = _company_id(
+        company_id, blocked_by = _company_id(
             conn, rs=rs, create=create, resolution=resolution, review_threshold=review_threshold
         )
         if company_id is None:
             create.needs_review = True
-            create.review_reason = resolution.reason or ReviewReason.UNKNOWN_COMPANY
+            create.review_reason = blocked_by
             create.candidates = resolution.candidates or None
             classifications.upsert(create)
             _bump(conn, create.rule_id)
@@ -462,7 +493,9 @@ def process_message(
                 conn,
                 company_id=company_id,
                 rs=rs,
-                name_text=create.company,
+                # Every spelling, not just the one on the board: the next mail may carry the
+                # other one, and an alias is what keeps that from becoming a second company.
+                names=_company_names(rs, message, _sender_hit(rs, message)),
                 domain=employer_domain,
                 slug=create.company_slug,
             )
@@ -490,15 +523,7 @@ def _employer_domain(
     """
     if result.has(phrases.FORWARD_MARKER):
         return None
-    sender = match_sender(
-        rs,
-        from_addr=message.from_addr,
-        from_name=message.from_name,
-        reply_to_addr=message.reply_to_addr,
-        sender_addr=message.sender_addr,
-        subject=message.subject,
-    )
-    if sender is not None:
+    if _sender_hit(rs, message) is not None:
         return None
     return message.from_domain
 
@@ -522,22 +547,26 @@ def _company_id(
     create: EmailClassificationCreate,
     resolution: resolve.Resolution,
     review_threshold: float,
-) -> int | None:
+) -> tuple[int | None, ReviewReason | None]:
     """The company to attach to, creating it when decision D23 allows.
 
     A new company row is only ever created from a name the message stated. Ambiguity, a current
     employer, or a message that is not confident enough all return None, which sends it to the
-    review queue with no rows written.
+    review queue with no rows written -- together with the reason it stopped here, because
+    "unknown company" on a mail that prints the company in its subject reads like a bug.
     """
     if resolution.company is not None:
-        return None if resolution.reason is not None else resolution.company.company_id
+        if resolution.reason is not None:
+            return None, resolution.reason
+        return resolution.company.company_id, None
     if resolution.reason is not ReviewReason.UNKNOWN_COMPANY:
-        return None  # ambiguous candidates: the user picks
+        return None, resolution.reason or ReviewReason.UNKNOWN_COMPANY
     if not resolution.name_text or not resolution.name_norm:
-        return None
+        return None, ReviewReason.UNKNOWN_COMPANY
     if not _may_create(create, review_threshold):
-        return None
-    return create_company(conn, rs=rs, name=resolution.name_text)
+        # The name is right there; it is the confidence in what the mail means that is short.
+        return None, create.review_reason or ReviewReason.LOW_CONFIDENCE
+    return create_company(conn, rs=rs, name=resolution.name_text), None
 
 
 def _track(campaign: Campaign, result: phrases.PhraseResult) -> Track:
@@ -621,6 +650,7 @@ def _attach(
         application=application,
         create=create,
         before_status=before_status,
+        received_at=_received_at(message),
         source=source,
     )
     return ProcessResult(
@@ -664,6 +694,10 @@ def _may_create(create: EmailClassificationCreate, review_threshold: float) -> b
     )
 
 
+def _received_at(message: EmailMessage) -> datetime:
+    return datetime.fromtimestamp(message.internal_date_ms / 1000, tz=UTC)
+
+
 def _log_event(
     conn: sqlite3.Connection,
     *,
@@ -674,7 +708,7 @@ def _log_event(
 ) -> tuple[int | None, bool]:
     if create.event_type is None:
         return None, False
-    occurred_at = datetime.fromtimestamp(message.internal_date_ms / 1000, tz=UTC)
+    occurred_at = _received_at(message)
     event, inserted = EventRepo(conn).add_idempotent(
         EventCreate(
             application_id=application_id,
@@ -697,6 +731,7 @@ def _apply_extras(
     application: Application,
     create: EmailClassificationCreate,
     before_status: ApplicationStatus,
+    received_at: datetime,
     source: str,
 ) -> None:
     """Carry the deadline, portal link and to-do across, without overwriting user intent."""
@@ -704,12 +739,16 @@ def _apply_extras(
         datetime.fromisoformat(create.deadline_iso).astimezone(UTC) if create.deadline_iso else None
     )
     next_action = None
+    due = None
     if (
         create.category == EmailCategory.PORTAL_UPDATE
         and application.next_action is None
         and create.portal_url
     ):
         next_action = NEXT_ACTION_PORTAL
+        # Due the day the notice arrived, not some future date: the message is already waiting,
+        # so the to-do belongs on the board now and its age is how long it has been ignored.
+        due = received_at
     progressed = STATUS_RANK.get(application.auto_status, 0) > STATUS_RANK.get(before_status, 0)
     if deadline is None and not create.portal_url and next_action is None and not progressed:
         return
@@ -719,6 +758,7 @@ def _apply_extras(
             deadline_at=deadline,
             portal_url=create.portal_url,
             next_action=next_action,
+            next_action_due=due,
             # Reaching a later stage means whatever was pending is done (same rule as manual entry).
             clear_next_action=progressed and next_action is None,
         ),
@@ -733,14 +773,15 @@ def learn_aliases(
     company_id: int,
     rs: RuleSet,
     name_text: str | None = None,
+    names: list[str] | None = None,
     domain: str | None = None,
     slug: str | None = None,
     source: str = "rule",
 ) -> None:
     """Remember how this company was spelled, so the next mail resolves on the first try."""
     companies = CompanyRepo(conn)
-    if name_text:
-        norm = resolve.normalize_company_name(name_text, rs.suffixes)
+    for text in [name_text, *(names or [])]:
+        norm = resolve.normalize_company_name(text, rs.suffixes) if text else ""
         if norm:
             companies.add_alias(AliasKind.NAME, norm, company_id, source=source)
     if domain:

@@ -52,6 +52,7 @@ export interface ApplicationRow {
   application_id: number;
   campaign_id: number;
   company: string;
+  company_id: number;
   role: string | null;
   track: Track;
   auto_status: Status;

@@ -27,7 +27,7 @@ from jobpilot.services import manual, status
 from jobpilot.services import review as review_service
 from jobpilot.settings import Settings
 from jobpilot.store.db import to_iso
-from jobpilot.store.repo import ApplicationRepo, CampaignRepo, EventRepo
+from jobpilot.store.repo import ApplicationRepo, CampaignRepo, CompanyRepo, EventRepo
 from jobpilot.web.deps import Conn, get_conn
 from jobpilot.web.deps import error as _error
 from jobpilot.web.deps import settings_of as _settings
@@ -39,6 +39,8 @@ from jobpilot.web.schemas import (
     CampaignDeleteOut,
     CampaignIn,
     CampaignOut,
+    CompanyOut,
+    CompanyPatch,
     DashboardOut,
     DeleteOut,
     EventIn,
@@ -383,6 +385,21 @@ def update_application(
     except sqlite3.IntegrityError as e:
         raise _error(409, "application_exists") from e
     return _detail(request, conn, application_id)
+
+
+@router.patch("/companies/{company_id}")
+def rename_company(company_id: int, body: CompanyPatch, conn: Conn) -> CompanyOut:
+    """Rename one company everywhere it shows. Only the display name moves.
+
+    An automatic row is named after whatever the first mail called the employer, which is often
+    a legal form or a department away from the name the user thinks in. name_norm and the alias
+    table are untouched, so renaming cannot strand the mail that is already attached.
+    """
+    try:
+        company = CompanyRepo(conn).rename(company_id, body.name, actor="user", source="web")
+    except KeyError as e:
+        raise _error(404, "not_found") from e
+    return CompanyOut(company_id=company.company_id, name=company.name)
 
 
 @router.delete("/applications/{application_id}/next-action")

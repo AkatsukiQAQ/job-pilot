@@ -127,6 +127,16 @@ items:
     verified: false
     source_url: https://support.onecareer.jp/hc/ja/articles/4403090942489
 
+  # ---------------------------------------------------------------- scheduling tools
+  - rule_id: eeasy_from
+    from_pattern: '@eeasy\.jp$'
+    platform: eeasy
+    category: unknown
+    gate: true
+    company_from: none
+    verified: false  # vendor domain seen in the wild; no vendor page documents the address
+    source_url: null
+
   # ---------------------------------------------------------------- assessment vendors
   - rule_id: spi_from
     from_pattern: '@arorua\.net$'

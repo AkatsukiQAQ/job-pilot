@@ -489,6 +489,175 @@ def test_a_portal_stub_becomes_a_to_do(conn: sqlite3.Connection, rs, campaign) -
     assert app is not None
     assert app.next_action == pipeline.NEXT_ACTION_PORTAL
     assert app.portal_url == "https://acme.snar.jp/mypage"
+    # Due the day it arrived: the message is already waiting, and the board shows how long.
+    assert app.next_action_due == datetime.fromtimestamp(record.internal_date_ms / 1000, tz=UTC)
+
+
+def test_a_notice_that_only_points_at_the_portal_still_becomes_a_to_do(
+    conn: sqlite3.Connection, rs, campaign
+) -> None:
+    """The stub that says nothing but "we left you a message on the site".
+
+    Whole processes end this way: the result never reaches the mailbox, so a message like this
+    has to leave a visible to-do rather than a silence the board later calls ghosting.
+    """
+    record = make_record(
+        "portal2",
+        from_addr="acme@snar.jp",
+        from_name="Acme 新卒採用担当",
+        subject="【Acme】 マイページにメッセージをお送りしています。",
+        body="マイページへメッセージを送信しましたのでログインして内容をご確認下さい。"
+        " https://acme.snar.jp/login.aspx",
+        urls=["https://acme.snar.jp/login.aspx"],
+        language="ja",
+    )
+    result = run(conn, rs, campaign, record)
+    assert result.category == EmailCategory.PORTAL_UPDATE
+    assert result.application_id is not None
+    events = EventRepo(conn).list_for(result.application_id)
+    assert [e.event_type for e in events] == [EventType.PORTAL_CHECK_REQUIRED]
+    app = ApplicationRepo(conn).get(result.application_id)
+    assert app is not None and app.next_action == pipeline.NEXT_ACTION_PORTAL
+    assert app.portal_url == "https://acme.snar.jp/login.aspx"
+
+
+def test_a_recruiters_own_name_never_becomes_a_company(
+    conn: sqlite3.Connection, rs, campaign
+) -> None:
+    """One employer, two recruiters. Taking the display name would make that two companies."""
+    first = run(
+        conn,
+        rs,
+        campaign,
+        make_record(
+            "person1",
+            from_addr="jane.doe@nimbus.example",
+            from_name="Jane Doe",
+            subject="Interview scheduling",
+            body="Thank you for applying to Nimbus. Let us set up a first interview.",
+        ),
+    )
+    assert first.application_id is None
+    assert first.needs_review is True
+    assert counts(conn) == (0, 0)
+    assert conn.execute("SELECT COUNT(*) FROM company").fetchone()[0] == 0
+
+
+def test_a_nickname_in_the_address_is_still_a_person(
+    conn: sqlite3.Connection, rs, campaign
+) -> None:
+    """ "natsu.kogure" does not spell "Nathalie Kogure", but it is plainly the same human."""
+    result = run(
+        conn,
+        rs,
+        campaign,
+        make_record(
+            "person2",
+            from_addr="jan.doe@nimbus.example",
+            from_name="Janet Doe",
+            subject="Re: your application",
+            body="Thank you for applying. We would like to set up an interview.",
+        ),
+    )
+    assert result.application_id is None
+
+
+def test_a_company_in_the_display_name_is_still_used(
+    conn: sqlite3.Connection, rs, campaign
+) -> None:
+    """The person test must not swallow the ordinary case of a two-word company name."""
+    result = run(
+        conn,
+        rs,
+        campaign,
+        make_record(
+            "org1",
+            from_addr="recruiting@nimbus.example",
+            from_name="Nimbus Labs",
+            subject="Thank you for applying",
+            body="Thank you for applying to Nimbus Labs. We have received your application.",
+        ),
+    )
+    assert result.application_id is not None
+    company = CompanyRepo(conn).get_by_norm("nimbuslabs")
+    assert company is not None
+
+
+def test_the_latin_spelling_is_what_the_board_shows(conn: sqlite3.Connection, rs, campaign) -> None:
+    result = run(
+        conn,
+        rs,
+        campaign,
+        make_record(
+            "latin1",
+            from_addr="recruit@acme.example",
+            from_name="エーシーエムイー株式会社",
+            subject="【Acme Inc.】カジュアル面談のお礼",
+            body="カジュアル面談ありがとうございました。次のステップをご案内します。",
+            language="ja",
+        ),
+    )
+    assert result.application_id is not None
+    app = ApplicationRepo(conn).get(result.application_id)
+    assert app is not None
+    company = CompanyRepo(conn).get(app.company_id)
+    assert company is not None and company.name == "Acme Inc."
+    # The spelling that lost is kept as an alias, so the next mail resolves either way.
+    assert CompanyRepo(conn).find_alias(AliasKind.NAME, "エーシーエムイー") is not None
+
+
+def test_a_subject_prefix_that_is_not_a_company_is_not_taken(
+    conn: sqlite3.Connection, rs, campaign
+) -> None:
+    """Real inboxes put "important" and "closing soon" in those brackets too."""
+    result = run(
+        conn,
+        rs,
+        campaign,
+        make_record(
+            "bracket1",
+            from_addr="jane.doe@nimbus.example",
+            from_name="Jane Doe",
+            subject="【重要】選考結果のご連絡",
+            body="この度は誠にありがとうございました。今回は見送らせていただきます。",
+            language="ja",
+        ),
+    )
+    assert result.application_id is None
+    assert conn.execute("SELECT COUNT(*) FROM company").fetchone()[0] == 0
+
+
+def test_the_snippet_is_read_when_no_body_was_fetched(
+    conn: sqlite3.Connection, rs, campaign
+) -> None:
+    """Most messages are only ever fetched as metadata; the snippet is all the body they have."""
+    record = make_record(
+        "snip1",
+        from_addr="recruiting@acme.example",
+        from_name="Acme",
+        subject="Acme",
+        snippet="Thank you for applying to Acme. We have received your application.",
+    )
+    assert record.raw_format == "metadata"
+    result = run(conn, rs, campaign, record)
+    assert result.category == EmailCategory.APPLICATION_ACK
+
+
+def test_a_named_company_below_the_bar_says_so(conn: sqlite3.Connection, rs, campaign) -> None:
+    """ "Unknown company" on a mail that prints the company in its subject reads like a bug."""
+    record = make_record(
+        "lowconf1",
+        from_addr="mbox-1@em.talentio.com",
+        from_name="Acme",
+        subject="選考結果のご連絡 / Acme株式会社",
+        body="選考結果をご連絡いたします。マイページよりご確認ください。",
+        language="ja",
+    )
+    result = run(conn, rs, campaign, record)
+    row = ClassificationRepo(conn).get(result.msg_id)
+    assert row is not None and row.company is not None
+    if row.application_id is None:
+        assert row.review_reason is not ReviewReason.UNKNOWN_COMPANY
 
 
 def test_mail_the_user_sent_is_ignored(conn: sqlite3.Connection, rs, campaign) -> None:

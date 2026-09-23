@@ -1,6 +1,6 @@
 // The Sources tab: one row per mailbox, plus the in-app Google authorisation flow.
 // Nothing here polls Gmail on its own; a mailbox only moves when the user presses a button.
-import { Mail, Plus, RefreshCw } from 'lucide-react';
+import { CalendarDays, Mail, Plus, RefreshCw } from 'lucide-react';
 import { useState } from 'react';
 import { Alert } from '@/components/ui/Alert';
 import { Button } from '@/components/ui/Button';
@@ -26,6 +26,27 @@ function useWatchedJob(started: string | null, reported: JobOut | null) {
   const jobId = started ?? reported?.job_id ?? null;
   const { data } = useJob(jobId);
   return data ?? reported ?? null;
+}
+
+/** What this mailbox feeds, as a chip each. One consent grants both read-only scopes, so the
+ *  calendar chip is shown greyed out rather than hidden: it says what was authorised and what
+ *  is not wired up yet. lucide has no brand marks, and inventing a Google logo is worse than
+ *  an envelope plus the word. */
+function KindChips() {
+  const { t } = useT();
+  const base = 'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold';
+  return (
+    <span className="flex items-center gap-1">
+      <span className={`${base} bg-cream-200 text-ink-700`}>
+        <Mail size={11} />
+        {t('source.kind.gmail')}
+      </span>
+      <span className={`${base} text-ink-400`} title={t('source.kind.calendar.soon')}>
+        <CalendarDays size={11} />
+        {t('source.kind.calendar')}
+      </span>
+    </span>
+  );
 }
 
 function JobLine({ job }: { job: JobOut }) {
@@ -82,7 +103,7 @@ function SourceRow({
   return (
     <div className="flex flex-col gap-2 border-t border-cream-300 py-3 first:border-t-0">
       <div className="flex flex-wrap items-center gap-3">
-        <Mail size={14} className="text-ink-500" />
+        <KindChips />
         <span className="text-sm font-semibold text-ink-900 [overflow-wrap:anywhere]">
           {source.email}
         </span>
@@ -165,8 +186,10 @@ export function SourcesPanel({ tz }: { tz: string }) {
   const [pendingAuth, setPendingAuth] = useState<string | null>(null);
   const pendingJob = useWatchedJob(pendingAuth, null);
 
-  // A finished authorisation stops being a waiting row: the mailbox itself now carries the state.
-  if (pendingAuth && pendingJob && pendingJob.status !== 'running') setPendingAuth(null);
+  // A finished authorisation stops being a waiting row: the mailbox itself now carries the
+  // state. A failed one stays until the user dismisses it -- clearing it here too was why a
+  // rejected consent screen left the page looking as if nothing had happened at all.
+  if (pendingAuth && pendingJob && pendingJob.status === 'done') setPendingAuth(null);
 
   if (error) return <Alert tone="error">{apiMessage(t, error)}</Alert>;
 

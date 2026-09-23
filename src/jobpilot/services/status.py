@@ -27,6 +27,9 @@ from jobpilot.store.repo import ApplicationRepo, AutoUpdate, EventRepo
 GHOSTED_DAYS = 30
 # Silence this long in a live process raises a follow-up to-do (REQUIREMENTS 3.1).
 FOLLOWUP_DAYS = 14
+# The to-do a portal notice leaves behind: the company did write, it just wrote somewhere we
+# cannot read. application.next_action holds this string.
+NEXT_ACTION_PORTAL = "portal_check"
 
 # Events that do not represent contact from the company; they never move last_event_at and are
 # not the "latest event" shown on the board.
@@ -119,9 +122,16 @@ def recompute(
 
 
 def is_ghosted(app: Application, now: datetime, days: int = GHOSTED_DAYS) -> bool:
-    """True when an in-progress application has heard nothing for ``days``. Not persisted."""
+    """True when an in-progress application has heard nothing for ``days``. Not persisted.
+
+    An open portal to-do is not silence. The company did answer, in a mailbox on its own site
+    that we cannot read; the message is waiting for the user, not the other way round, and
+    labelling it "ghosted" would tell them the opposite of what to do. A follow-up to-do is the
+    reverse case and deliberately does not exempt anything.
+    """
     return (
         app.status in SILENCE_STATUSES
+        and app.next_action != NEXT_ACTION_PORTAL
         and app.last_event_at is not None
         and now - app.last_event_at >= timedelta(days=days)
     )
@@ -132,6 +142,7 @@ __all__ = [
     "CLOSED_FOR_TODO",
     "FOLLOWUP_DAYS",
     "GHOSTED_DAYS",
+    "NEXT_ACTION_PORTAL",
     "SILENT_EVENT_TYPES",
     "derive_auto_status",
     "is_ghosted",

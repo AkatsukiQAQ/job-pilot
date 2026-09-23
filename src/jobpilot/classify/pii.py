@@ -53,23 +53,75 @@ def scrub_text(conn: sqlite3.Connection, text: str | None) -> str:
     return _PHONE_RE.sub(lambda m: alias(PiiKind.PHONE, m.group(0)), out)
 
 
-def _address_echoes_name(address: str | None, candidate: str) -> bool:
+def _address_echoes_name(address: str | None, candidate: str, *, require_all: bool) -> bool:
     """True when the mailbox local part repeats the display name, as personal mail does.
 
     "Jane Doe" <jane.doe@acme.example> corroborates itself; "Nimbus Labs" <no-reply@ashbyhq.com>
     does not. Without this check the two are the same shape -- two capitalised words -- and a
     company would be aliased away.
+
+    ``require_all`` decides how much echo is enough. Aliasing demands every word, because the
+    cost of a false positive is a company vanishing from the e-mail search. Deciding whether a
+    display name may become a company name is the opposite trade, and one word is enough there:
+    a nickname in the address ("natsu.kogure" for "Nathalie Kogure") still says "this is a
+    person", and the fallback is only the review queue.
     """
     if not address or "@" not in address:
         return False
     local = re.sub(r"[^a-z0-9]", "", address.split("@", 1)[0].casefold())
     tokens = [re.sub(r"[^a-z]", "", part.casefold()) for part in candidate.split()]
     tokens = [t for t in tokens if len(t) >= 2]
-    return bool(tokens) and all(t in local for t in tokens)
+    if not tokens:
+        return False
+    return all(t in local for t in tokens) if require_all else any(t in local for t in tokens)
+
+
+def _carries_legal_form(folded: str, suffix_tokens: Iterable[str]) -> bool:
+    """Whether a name contains a legal-form token, which rules out a personal name.
+
+    A Latin token has to be a whole word. Matching it as a substring quietly disabled the whole
+    person test: "sa" is a legal form in France and also sits inside "Cassandra". CJK tokens
+    have no word boundaries to find, and a substring match is right for them.
+    """
+    words = set(re.findall(r"[a-z]+", folded))
+    for token in suffix_tokens:
+        tok = nfkc(token).casefold()
+        if not tok:
+            continue
+        if (tok in words) if tok.isascii() else (tok in folded):
+            return True
+    return False
+
+
+def name_shape(name: str, *, suffix_tokens: Iterable[str] = ()) -> str | None:
+    """'latin' / 'cjk' when the text is shaped like a personal name, else None.
+
+    Shape alone is not proof for Latin script -- "Nimbus Labs" and "Jane Doe" are the same two
+    capitalised words -- which is why the callers that must be sure ask for corroboration too.
+    """
+    candidate = nfkc(name).strip()
+    if not candidate or any(ch.isdigit() for ch in candidate):
+        return None
+    if _carries_legal_form(candidate.casefold(), suffix_tokens):
+        return None
+    if _LATIN_NAME_RE.match(candidate):
+        return "latin"
+    parts = candidate.split()
+    cjk = (
+        has_cjk(candidate)
+        and not _LATIN_LETTER_RE.search(candidate)
+        and len(parts) == 2
+        and all(1 <= len(p) <= _CJK_NAME_PART_LEN for p in parts)
+    )
+    return "cjk" if cjk else None
 
 
 def looks_like_person(
-    name: str, *, address: str | None = None, suffix_tokens: Iterable[str] = ()
+    name: str,
+    *,
+    address: str | None = None,
+    suffix_tokens: Iterable[str] = (),
+    require_all: bool = True,
 ) -> bool:
     """Conservative personal-name test for a sender display name.
 
@@ -82,21 +134,10 @@ def looks_like_person(
     the e-mail search, while a recruiter's name that slips through is still only ever shown to
     the user on their own machine.
     """
-    candidate = nfkc(name).strip()
-    if not candidate or any(ch.isdigit() for ch in candidate):
-        return False
-    folded = candidate.casefold()
-    if any(token and nfkc(token).casefold() in folded for token in suffix_tokens):
-        return False
-    if _LATIN_NAME_RE.match(candidate):
-        return _address_echoes_name(address, candidate)
-    parts = candidate.split()
-    return (
-        has_cjk(candidate)
-        and not _LATIN_LETTER_RE.search(candidate)
-        and len(parts) == 2
-        and all(1 <= len(p) <= _CJK_NAME_PART_LEN for p in parts)
-    )
+    shape = name_shape(name, suffix_tokens=suffix_tokens)
+    if shape == "latin":
+        return _address_echoes_name(address, nfkc(name).strip(), require_all=require_all)
+    return shape == "cjk"
 
 
 def scrub_name(

@@ -287,7 +287,7 @@ items:
     scope: body
     verified: false
     source_url: null
-  - phrase: '(recruit(ing|ment)?( team)?|talent acquisition|careers|hr|people team|hiring team)'
+  - phrase: '\b(recruit(ing|ment|er)?( team)?|talent (acquisition|team)|careers?( at| @)?|hr|people (team|ops)|hiring team|(university|campus) recruiting|no-?reply|do-?not-?reply)\b'
     category: display_name_noise
     weight: 1.0
     regex: true
