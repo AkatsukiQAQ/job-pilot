@@ -41,7 +41,7 @@ def create_app(
         conn.close()
 
     app = FastAPI(
-        title="Mita JobPilot",
+        title="MITA JobPilot",
         version=get_version(),
         docs_url="/api/docs",
         openapi_url="/api/openapi.json",
