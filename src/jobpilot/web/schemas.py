@@ -278,6 +278,9 @@ class AuthIn(BaseModel):
 
 class SyncIn(BaseModel):
     backfill_days: int | None = Field(default=None, ge=1, le=3650)
+    # Re-list the whole cycle instead of walking on from the cursor, and re-read every message
+    # in that window. Adds and updates only; nothing is deleted either way.
+    full: bool = False
 
 
 class EnabledIn(BaseModel):

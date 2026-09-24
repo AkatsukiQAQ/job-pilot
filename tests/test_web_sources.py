@@ -14,6 +14,7 @@ from jobpilot.domain import CampaignCreate, CampaignKind, SourceHealth
 from jobpilot.settings import Settings
 from jobpilot.store.db import connect, run_migrations
 from jobpilot.store.repo import CampaignRepo, EmailAccountRepo, SourceStateRepo
+from jobpilot.web import sources
 from jobpilot.web.app import create_app
 from jobpilot.web.jobs import STATUS_DONE, STATUS_ERROR, JobRunner
 
@@ -134,6 +135,27 @@ def test_sync_runs_as_a_job_and_reports_its_failure(
     finished = wait_for(client, job["job_id"])
     assert finished["status"] == STATUS_ERROR
     assert finished["error_code"] == "auth_required"
+
+
+def test_the_resync_button_asks_for_the_full_mode(
+    client: TestClient, db: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both buttons are the same endpoint and the same job; only the mode differs."""
+    account_id = seed(db)
+    seen: list[bool] = []
+
+    def spy(*args: object, **kwargs: object) -> object:
+        seen.append(bool(kwargs.get("full")))
+        raise RuntimeError("stop here; the flag is what this test is about")
+
+    # No token is stored, so the worker would fail before it ever reached sync_account.
+    monkeypatch.setattr(sources.gmail_sync, "get_service", lambda store, account: object())
+    monkeypatch.setattr(sources.gmail_sync, "sync_account", spy)
+    for body in ({}, {"full": True}):
+        started = client.post(f"/api/sources/{account_id}/sync", json=body)
+        assert started.status_code == 202
+        wait_for(client, started.json()["job_id"])
+    assert seen == [False, True]
 
 
 def test_a_second_sync_for_the_same_account_is_refused(

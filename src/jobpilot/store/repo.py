@@ -1170,6 +1170,24 @@ class EmailRepo:
         ).fetchone()
         return int(r[0]) if r is not None and r[0] is not None else None
 
+    def list_since(self, account_id: int, *, since_ms: int) -> list[EmailMessage]:
+        """Every stored message of one mailbox from a point in time onward, oldest first."""
+        rows = self.conn.execute(
+            "SELECT * FROM email_message WHERE account_id = ? AND internal_date_ms >= ?"
+            " ORDER BY internal_date_ms, msg_id",
+            (account_id, since_ms),
+        ).fetchall()
+        return [EmailMessage.from_row(r) for r in rows]
+
+    def list_metadata_only(self, account_id: int, *, since_ms: int) -> list[EmailMessage]:
+        """Stored messages whose body was never fetched, so a re-sync can reconsider them."""
+        rows = self.conn.execute(
+            "SELECT * FROM email_message WHERE account_id = ? AND internal_date_ms >= ?"
+            " AND raw_format = 'metadata' ORDER BY internal_date_ms, msg_id",
+            (account_id, since_ms),
+        ).fetchall()
+        return [EmailMessage.from_row(r) for r in rows]
+
     def iter_unclassified(self, *, prompt_version: str | None = None) -> Iterator[EmailMessage]:
         """Messages without a classification (or with a stale LLM prompt version)."""
         if prompt_version is None:

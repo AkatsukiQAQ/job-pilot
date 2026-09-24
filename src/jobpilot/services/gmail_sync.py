@@ -21,7 +21,7 @@ import json
 import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, time, timedelta
 from typing import Any
 
 from jobpilot.classify import phrases, pii
@@ -60,6 +60,7 @@ MODE_BACKFILL = "backfill"
 MODE_INCREMENTAL = "incremental"
 MODE_RESYNC = "resync"
 MODE_RECLASSIFY = "reclassify"
+MODE_FULL = "full"
 
 
 def source_key(account_id: int) -> str:
@@ -177,9 +178,14 @@ def sync_account(
     rs: RuleSet,
     campaign: Campaign | None,
     backfill_days: int | None = None,
+    full: bool = False,
     progress: ProgressHook | None = None,
 ) -> SyncOutcome:
-    """Bring one mailbox up to date and classify whatever landed."""
+    """Bring one mailbox up to date and classify whatever landed.
+
+    ``full`` re-lists the whole cycle instead of walking on from the cursor, and re-reads every
+    message in that window rather than only the ones no classification has seen.
+    """
     state = SyncProgress()
     outcome = SyncOutcome(
         account_id=account.account_id, email=account.email, mode="", progress=state
@@ -192,10 +198,29 @@ def sync_account(
         if progress is not None:
             progress(state)
 
+    reread: list[EmailMessage] | None = None
     try:
         mode = MODE_BACKFILL if not account.backfill_done else MODE_INCREMENTAL
+        if full:
+            mode = MODE_FULL
         outcome.mode = mode
-        if mode == MODE_BACKFILL:
+        if mode == MODE_FULL:
+            cursor, since = _full(
+                conn,
+                settings=settings,
+                account=account,
+                service=service,
+                budget=budget,
+                rs=rs,
+                campaign=campaign,
+                state=state,
+                report=report,
+            )
+            # Re-read the whole window, not just what has no classification: a message whose
+            # application the user deleted keeps its classification row, so "unclassified" would
+            # skip exactly the ones this button exists to bring back.
+            reread = EmailRepo(conn).list_since(account.account_id, since_ms=since * 1000)
+        elif mode == MODE_BACKFILL:
             cursor = _backfill(
                 conn,
                 settings=settings,
@@ -239,6 +264,7 @@ def sync_account(
             state=state,
             report=report,
             account_id=account.account_id,
+            messages=reread,
         )
         state.phase = "done"
         report()
@@ -285,21 +311,13 @@ def _backfill(
     start_cursor = str(profile.get("historyId") or "")
     accounts.set_backfill_state(account.account_id, from_history_id=start_cursor, done=False)
 
-    query = f"newer_than:{days}d {settings.skip_category_query} -in:spam -in:trash".strip()
-    state.phase = "listing"
-    report()
-    pairs = list(gmail_api.list_message_ids(service, q=query, budget=budget))
-    known = EmailRepo(conn).known_gmail_ids(account.account_id, [gid for gid, _ in pairs])
-    todo = [gid for gid, _ in pairs if gid not in known]
-    state.total = len(todo)
-    report()
-    _land_many(
+    _list_and_land(
         conn,
         service=service,
         budget=budget,
         account=account,
         rs=rs,
-        gmail_ids=todo,
+        query=f"newer_than:{days}d {settings.skip_category_query} -in:spam -in:trash".strip(),
         state=state,
         report=report,
     )
@@ -383,12 +401,137 @@ def _resync(
             f"newer_than:{settings.backfill_days}d {settings.skip_category_query}"
             " -in:spam -in:trash"
         ).strip()
+    _list_and_land(
+        conn,
+        service=service,
+        budget=budget,
+        account=account,
+        rs=rs,
+        query=query,
+        state=state,
+        report=report,
+    )
+    EmailAccountRepo(conn).set_history_id(
+        account.account_id, fresh_cursor, last_sync_at=datetime.now(UTC)
+    )
+    return fresh_cursor
+
+
+def _full(
+    conn: sqlite3.Connection,
+    *,
+    settings: Settings,
+    account: EmailAccount,
+    service: Any,
+    budget: gmail_api.Budget,
+    rs: RuleSet,
+    campaign: Campaign | None,
+    state: SyncProgress,
+    report: Callable[[], None],
+) -> tuple[str, int]:
+    """Re-list the whole cycle, fill the gaps, and fetch the bodies the rules now ask for.
+
+    The incremental path only ever looks past the cursor, so three things stay out of reach
+    without this: mail older than the first backfill window, messages whose rows the user
+    deleted (their classification row survives, so nothing picks them up again), and bodies the
+    rules did not want back when the message was first seen.
+
+    Returns the new cursor and the epoch second the window starts at, which the caller reuses to
+    pick the messages worth re-reading. Nothing is deleted here -- a re-sync only adds and
+    updates, and a message the user has ruled on is skipped by process_message.
+    """
+    profile = gmail_api.fetch_profile(service, budget)
+    fresh_cursor = str(profile.get("historyId") or "")
+    since = _cycle_start(settings, campaign)
+    _list_and_land(
+        conn,
+        service=service,
+        budget=budget,
+        account=account,
+        rs=rs,
+        query=f"after:{since} {settings.skip_category_query} -in:spam -in:trash".strip(),
+        state=state,
+        report=report,
+    )
+    _upgrade_metadata_only(
+        conn,
+        service=service,
+        budget=budget,
+        account=account,
+        rs=rs,
+        since_ms=since * 1000,
+        state=state,
+        report=report,
+    )
+    EmailAccountRepo(conn).set_backfill_state(
+        account.account_id, from_history_id=fresh_cursor, done=True, history_id=fresh_cursor
+    )
+    return fresh_cursor, since
+
+
+def _cycle_start(settings: Settings, campaign: Campaign | None) -> int:
+    """Epoch second the re-sync window opens at: the cycle's own start date when it has one."""
+    if campaign is not None and campaign.starts_on is not None:
+        return int(datetime.combine(campaign.starts_on, time.min, tzinfo=UTC).timestamp())
+    return int((datetime.now(UTC) - timedelta(days=settings.backfill_days)).timestamp())
+
+
+def _upgrade_metadata_only(
+    conn: sqlite3.Connection,
+    *,
+    service: Any,
+    budget: gmail_api.Budget,
+    account: EmailAccount,
+    rs: RuleSet,
+    since_ms: int,
+    state: SyncProgress,
+    report: Callable[[], None],
+) -> None:
+    """Fetch bodies for stored messages the rules would gate in today.
+
+    Most messages are only ever stored as headers, and which ones deserve a body is a rules
+    decision that changes every time the packs improve. Messages already stored in full are left
+    alone: their text cannot have changed, so re-fetching them would only spend quota.
+    """
+    messages = EmailRepo(conn).list_metadata_only(account.account_id, since_ms=since_ms)
+    addresses = own_addresses(conn)
+    todo = [m for m in messages if pipeline.needs_full(rs, m, own_addresses=addresses)]
+    if not todo:
+        return
+    state.phase = "upgrading"
+    state.total += len(todo)
+    report()
+    _land_many(
+        conn,
+        service=service,
+        budget=budget,
+        account=account,
+        rs=rs,
+        gmail_ids=[m.gmail_id for m in todo],
+        state=state,
+        report=report,
+        phase="upgrading",
+    )
+
+
+def _list_and_land(
+    conn: sqlite3.Connection,
+    *,
+    service: Any,
+    budget: gmail_api.Budget,
+    account: EmailAccount,
+    rs: RuleSet,
+    query: str,
+    state: SyncProgress,
+    report: Callable[[], None],
+) -> None:
+    """List one query's message ids, drop the ones already stored, and land the rest."""
     state.phase = "listing"
     report()
     pairs = list(gmail_api.list_message_ids(service, q=query, budget=budget))
     known = EmailRepo(conn).known_gmail_ids(account.account_id, [gid for gid, _ in pairs])
     todo = [gid for gid, _ in pairs if gid not in known]
-    state.total = len(todo)
+    state.total += len(todo)
     report()
     _land_many(
         conn,
@@ -400,10 +543,6 @@ def _resync(
         state=state,
         report=report,
     )
-    EmailAccountRepo(conn).set_history_id(
-        account.account_id, fresh_cursor, last_sync_at=datetime.now(UTC)
-    )
-    return fresh_cursor
 
 
 def _land_many(
@@ -416,13 +555,14 @@ def _land_many(
     gmail_ids: list[str],
     state: SyncProgress,
     report: Callable[[], None],
+    phase: str = "fetching",
 ) -> None:
     """Store headers for each message, and the body for those the rules gate in.
 
     Oldest first: thread stickiness reads the first mail of a thread to decide which application
     the rest belong to, so processing replies before their opener would defeat it.
     """
-    state.phase = "fetching"
+    state.phase = phase
     report()
     addresses = own_addresses(conn)
     anchors = rs.phrase_texts("generic_anchor")
@@ -675,6 +815,7 @@ def reclassify_account(
 
 __all__ = [
     "MODE_BACKFILL",
+    "MODE_FULL",
     "MODE_INCREMENTAL",
     "MODE_RECLASSIFY",
     "MODE_RESYNC",

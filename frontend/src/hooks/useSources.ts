@@ -64,8 +64,19 @@ export function useStartAuth() {
 export function useStartSync() {
   const refresh = useAfterJob();
   return useMutation({
-    mutationFn: ({ accountId, backfillDays }: { accountId: number; backfillDays?: number }) =>
-      postJson<JobOut>(`/api/sources/${accountId}/sync`, { backfill_days: backfillDays ?? null }),
+    mutationFn: ({
+      accountId,
+      backfillDays,
+      full,
+    }: {
+      accountId: number;
+      backfillDays?: number;
+      full?: boolean;
+    }) =>
+      postJson<JobOut>(`/api/sources/${accountId}/sync`, {
+        backfill_days: backfillDays ?? null,
+        full: full ?? false,
+      }),
     onSuccess: refresh,
   });
 }

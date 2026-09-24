@@ -137,6 +137,26 @@ def _no_gmail(store: Any, account: Any) -> Any:  # pragma: no cover - must never
     raise AssertionError("--reset-auto must not touch Gmail")
 
 
+def test_full_relists_the_cycle(
+    runner: CliRunner, db, seeded, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    svc = fake_service(ats_message("m1", "Thank you for applying to Acme", "Thanks for applying."))
+    monkeypatch.setattr(cli.gmail_sync, "get_service", lambda store, account: svc)
+    assert runner.invoke(cli.app, ["sync"]).exit_code == 0
+    svc.list_calls.clear()
+
+    result = runner.invoke(cli.app, ["sync", "--full"])
+    assert result.exit_code == 0, result.output
+    assert "full" in result.output
+    assert svc.list_calls and svc.list_calls[0]["q"].startswith("after:")
+
+
+def test_full_and_the_offline_passes_are_mutually_exclusive(runner: CliRunner, db, seeded) -> None:
+    result = runner.invoke(cli.app, ["sync", "--full", "--reclassify"])
+    assert result.exit_code == 1
+    assert "cannot be combined" in result.output
+
+
 def test_senders_groups_the_mailbox(
     runner: CliRunner, db, seeded, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -1,6 +1,6 @@
 // The Sources tab: one row per mailbox, plus the in-app Google authorisation flow.
 // Nothing here polls Gmail on its own; a mailbox only moves when the user presses a button.
-import { CalendarDays, Mail, Plus, RefreshCw } from 'lucide-react';
+import { CalendarDays, Mail, Plus, RefreshCw, RotateCcw } from 'lucide-react';
 import { useState } from 'react';
 import { Alert } from '@/components/ui/Alert';
 import { Button } from '@/components/ui/Button';
@@ -71,7 +71,12 @@ function JobLine({ job }: { job: JobOut }) {
   }
   const total = p.total ?? 0;
   const done = p.done ?? 0;
-  const phase = p.phase === 'classifying' ? t('sources.syncing') : t('sources.backfilling');
+  const phase =
+    p.phase === 'classifying'
+      ? t('sources.syncing')
+      : p.phase === 'upgrading'
+        ? t('sources.upgrading')
+        : t('sources.backfilling');
   return (
     <ProgressBar
       done={done}
@@ -141,6 +146,20 @@ function SourceRow({
         </Button>
         <Button
           size="sm"
+          variant="outline"
+          leadingIcon={<RotateCcw size={13} />}
+          disabled={busy || !source.enabled || sync.isPending}
+          onClick={() =>
+            sync.mutate(
+              { accountId: source.account_id, full: true },
+              { onSuccess: (started) => onStarted(started.job_id) },
+            )
+          }
+        >
+          {t('sources.resync')}
+        </Button>
+        <Button
+          size="sm"
           variant="ghost"
           disabled={busy || auth.isPending}
           onClick={() =>
@@ -169,6 +188,8 @@ function SourceRow({
           {source.enabled ? t('sources.disable') : t('sources.enable')}
         </Button>
       </div>
+
+      <p className="text-[11px] text-ink-500">{t('sources.resync.hint')}</p>
 
       {job ? <JobLine job={job} /> : null}
       {sync.isError ? <Alert tone="error">{apiMessage(t, sync.error)}</Alert> : null}

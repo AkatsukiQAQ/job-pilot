@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pytest
@@ -325,6 +325,123 @@ def test_a_disabled_source_can_be_re_enabled_without_faking_a_sync(conn, account
     assert state.status is SourceHealth.HEALTHY
     # Re-enabling is not a sync: showing a sync time that never happened would be a lie.
     assert state.last_success_at is None
+
+
+# ---------------------------------------------------------------------------- full re-sync
+
+
+def test_full_resync_lists_from_the_cycle_start(
+    conn, settings: Settings, account, rs, campaign
+) -> None:
+    """The first backfill only reaches back backfill_days; a cycle usually starts earlier."""
+    CampaignRepo(conn).update(
+        campaign.campaign_id,
+        CampaignCreate(
+            name=campaign.name,
+            kind=campaign.kind,
+            region_pack=campaign.region_pack,
+            starts_on=date(2026, 1, 1),
+        ),
+    )
+    fresh = CampaignRepo(conn).get(campaign.campaign_id)
+    assert fresh is not None
+    svc = service([ats_message("m1", subject="Thank you for applying", body="Thanks.")])
+    sync(conn, settings, account, svc, rs, fresh)
+    svc.list_calls.clear()
+
+    stored = EmailAccountRepo(conn).get(account.account_id)
+    assert stored is not None
+    outcome = sync(conn, settings, stored, svc, rs, fresh, full=True)
+    assert outcome.mode == gmail_sync.MODE_FULL
+    expected = int(datetime(2026, 1, 1, tzinfo=UTC).timestamp())
+    assert f"after:{expected}" in svc.list_calls[0]["q"]
+    # The cursor is the profile historyId, captured before listing, exactly as a backfill does.
+    refreshed = EmailAccountRepo(conn).get(account.account_id)
+    assert refreshed is not None and refreshed.history_id == "500"
+
+
+def test_full_resync_rebuilds_an_application_the_user_deleted(
+    conn, settings: Settings, account, rs, campaign
+) -> None:
+    """email_classification survives the delete, so "unclassified" would never pick it up."""
+    svc = service(
+        [ats_message("m1", subject="Thank you for applying to Acme", body="Thanks for applying.")]
+    )
+    sync(conn, settings, account, svc, rs, campaign)
+    created = conn.execute("SELECT application_id FROM application").fetchone()
+    assert created is not None
+    manual.delete_application(conn, application_id=int(created["application_id"]))
+    assert conn.execute("SELECT COUNT(*) FROM application").fetchone()[0] == 0
+
+    stored = EmailAccountRepo(conn).get(account.account_id)
+    assert stored is not None
+    sync(conn, settings, stored, svc, rs, campaign, full=True)
+    assert conn.execute("SELECT COUNT(*) FROM application").fetchone()[0] == 1
+
+    # And running it again changes nothing: the event's source_ref makes the write idempotent.
+    again = EmailAccountRepo(conn).get(account.account_id)
+    assert again is not None
+    sync(conn, settings, again, svc, rs, campaign, full=True)
+    assert conn.execute("SELECT COUNT(*) FROM application").fetchone()[0] == 1
+    assert conn.execute("SELECT COUNT(*) FROM application_event").fetchone()[0] == 1
+
+
+def test_full_resync_fetches_bodies_the_rules_now_want(
+    conn, settings: Settings, account, rs, campaign
+) -> None:
+    """Which messages deserve a body is a rules decision, and the rules keep improving."""
+    chatty = make_message(
+        "m2",
+        thread_id="m2",
+        from_="A Friend <friend@example.com>",
+        to="me@example.com",
+        subject="lunch tomorrow?",
+        snippet="lunch tomorrow?",
+        plain="Shall we get lunch?",
+    )
+    svc = service([chatty])
+    sync(conn, settings, account, svc, rs, campaign)
+    stored = EmailRepo(conn).get_by_gmail_id(account.account_id, "m2")
+    assert stored is not None and stored.raw_format == "metadata"
+
+    # A local rule now claims that sender, so the body is worth its twenty quota units.
+    rules_dir = settings.rules_dir
+    rules_dir.mkdir(parents=True, exist_ok=True)
+    (rules_dir / "user_senders.yaml").write_text(
+        "version: 1\nitems:\n"
+        "  - rule_id: friend\n"
+        "    from_pattern: '@example\\.com$'\n"
+        "    platform: local\n"
+        "    category: unknown\n"
+        "    gate: true\n"
+        "    company_from: none\n",
+        encoding="utf-8",
+    )
+    wider, _ = gmail_sync.load_rule_set(conn, settings)
+    account_now = EmailAccountRepo(conn).get(account.account_id)
+    assert account_now is not None
+    sync(conn, settings, account_now, svc, wider, campaign, full=True)
+
+    upgraded = EmailRepo(conn).get_by_gmail_id(account.account_id, "m2")
+    assert upgraded is not None and upgraded.raw_format == "full"
+
+
+def test_full_resync_leaves_decided_messages_alone(
+    conn, settings: Settings, account, rs, campaign
+) -> None:
+    svc = service(
+        [ats_message("m1", subject="Thank you for applying to Acme", body="Thanks for applying.")]
+    )
+    sync(conn, settings, account, svc, rs, campaign)
+    stored = EmailRepo(conn).get_by_gmail_id(account.account_id, "m1")
+    assert stored is not None
+    ClassificationRepo(conn).set_verdict(stored.msg_id, "rejected")
+
+    account_now = EmailAccountRepo(conn).get(account.account_id)
+    assert account_now is not None
+    sync(conn, settings, account_now, svc, rs, campaign, full=True)
+    after = ClassificationRepo(conn).get(stored.msg_id)
+    assert after is not None and after.user_verdict == "rejected"
 
 
 # ---------------------------------------------------------------------------- reclassify

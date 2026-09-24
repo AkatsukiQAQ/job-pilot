@@ -175,6 +175,7 @@ def start_sync(account_id: int, body: SyncIn, conn: Conn, request: Request) -> J
                 rs=worker_rs,
                 campaign=worker_campaign,
                 backfill_days=body.backfill_days,
+                full=body.full,
                 progress=lambda state: setattr(job, "progress", state.as_dict()),
             )
         finally:

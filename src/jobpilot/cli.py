@@ -401,6 +401,13 @@ def sync_cmd(
             help="Delete everything the rules created, then re-run them. Keeps manual rows.",
         ),
     ] = False,
+    full: Annotated[
+        bool,
+        typer.Option(
+            "--full",
+            help="Re-list the whole cycle and re-read every message in it. Deletes nothing.",
+        ),
+    ] = False,
     yes: Annotated[
         bool, typer.Option("--yes", help="Skip the confirmation prompt of --reset-auto.")
     ] = False,
@@ -417,6 +424,11 @@ def sync_cmd(
     rs, campaign = gmail_sync.load_rule_set(conn, s)
     if campaign is None:
         raise _fail("no active campaign; run `jobpilot campaign add` first")
+
+    if full and (reclassify or reset_auto):
+        # The offline passes read the stored mail; --full goes back to Gmail for it. Running
+        # both would make it unclear which one produced the numbers printed at the end.
+        raise _fail("--full cannot be combined with --reclassify or --reset-auto")
 
     if reset_auto:
         counts = gmail_sync.count_auto(conn)
@@ -465,6 +477,7 @@ def sync_cmd(
                 rs=rs,
                 campaign=campaign,
                 backfill_days=backfill_days,
+                full=full,
             )
         )
     _print_sync(outcomes)
