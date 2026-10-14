@@ -346,6 +346,8 @@ export const zh: Record<Key, string> = {
   'review.accept': '接受',
   'review.correct': '修正…',
   'review.ignore': '忽略',
+  'review.select_all': '全选',
+  'review.bulk.progress': '{done} / {total}',
   'review.selected': '已选 {n} 项',
   'review.bulk.accept': '接受系统猜测 {n} 项',
   'review.bulk.ignore': '忽略 {n} 项',

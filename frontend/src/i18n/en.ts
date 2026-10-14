@@ -346,6 +346,8 @@ export const en = {
   'review.accept': 'Accept',
   'review.correct': 'Correct...',
   'review.ignore': 'Ignore',
+  'review.select_all': 'Select all',
+  'review.bulk.progress': '{done} / {total}',
   'review.selected': '{n} selected',
   'review.bulk.accept': 'Accept {n} as guessed',
   'review.bulk.ignore': 'Ignore {n}',

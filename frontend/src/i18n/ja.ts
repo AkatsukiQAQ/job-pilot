@@ -346,6 +346,8 @@ export const ja: Record<Key, string> = {
   'review.accept': '承認',
   'review.correct': '修正…',
   'review.ignore': '無視',
+  'review.select_all': 'すべて選択',
+  'review.bulk.progress': '{done} / {total}',
   'review.selected': '{n} 件選択',
   'review.bulk.accept': '推定どおり {n} 件を承認',
   'review.bulk.ignore': '{n} 件を無視',

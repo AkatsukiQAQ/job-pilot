@@ -242,12 +242,16 @@ export function ReviewPage() {
   const [accountId, setAccountId] = useState<number | null>(null);
   const [category, setCategory] = useState<string | null>(null);
   const [selected, setSelected] = useState<Set<number>>(new Set());
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const { data, isLoading, error } = useReview({ accountId, category });
   const bulk = useVerdict();
 
   const items = useMemo(() => data ?? [], [data]);
   const categories = useMemo(() => [...new Set(items.map((i) => i.category))].sort(), [items]);
+  // Only what the filters currently show can be acted on: a message selected under one filter
+  // and then hidden by another must not be settled by a button the user cannot see.
   const chosen = items.filter((i) => selected.has(i.msg_id));
+  const allChosen = items.length > 0 && chosen.length === items.length;
 
   const toggle = (msgId: number, on: boolean) =>
     setSelected((prev) => {
@@ -257,11 +261,17 @@ export function ReviewPage() {
       return next;
     });
 
-  /** Bulk is a loop over the single-item endpoint: a bar holds a handful of rows, not thousands. */
+  /** Bulk is a loop over the single-item endpoint: one verdict is five tables in one
+   *  transaction, and a batch endpoint would need its own partial-failure semantics. Selecting
+   *  the whole queue makes the loop long enough to need a counter. */
   const runBulk = async (verdict: 'accept' | 'ignore') => {
-    for (const item of chosen) {
+    const batch = chosen;
+    setProgress({ done: 0, total: batch.length });
+    for (const [i, item] of batch.entries()) {
       await bulk.mutateAsync({ msgId: item.msg_id, body: { verdict } }).catch(() => undefined);
+      setProgress({ done: i + 1, total: batch.length });
     }
+    setProgress(null);
     setSelected(new Set());
     toast.show(verdict === 'accept' ? t('review.accept') : t('review.ignore'));
   };
@@ -312,6 +322,20 @@ export function ReviewPage() {
         <EmptyState title={t('review.empty.title')} hint={t('review.empty.body')} />
       ) : (
         <PaperCard>
+          <label className="flex items-center gap-3 border-b border-cream-300 pb-2 text-sm text-ink-700">
+            <input
+              type="checkbox"
+              checked={allChosen}
+              ref={(el) => {
+                if (el) el.indeterminate = chosen.length > 0 && !allChosen;
+              }}
+              onChange={(e) =>
+                setSelected(e.target.checked ? new Set(items.map((i) => i.msg_id)) : new Set())
+              }
+            />
+            <span>{t('review.select_all')}</span>
+            <span className="font-mono text-[11px] text-ink-500">{items.length}</span>
+          </label>
           {items.map((item) => (
             <Row
               key={item.msg_id}
@@ -329,7 +353,9 @@ export function ReviewPage() {
         <div className="fixed inset-x-0 bottom-0 z-20 border-t border-cream-300 bg-cream-100/95 px-6 py-3 backdrop-blur">
           <div className="mx-auto flex max-w-5xl flex-wrap items-center gap-3">
             <span className="text-sm text-ink-700">
-              {t('review.selected', { n: chosen.length })}
+              {progress
+                ? t('review.bulk.progress', { done: progress.done, total: progress.total })
+                : t('review.selected', { n: chosen.length })}
             </span>
             <span className="ml-auto flex gap-2">
               <Button
