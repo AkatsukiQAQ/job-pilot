@@ -3,11 +3,9 @@
 --
 -- Both changes are CHECK lists, and SQLite only changes a CHECK by rebuilding the table, so each
 -- table is copied into a new one that differs from the 0001 definition in that one line. No
--- BEGIN/COMMIT: the runner wraps the whole file in one transaction. PRAGMA defer_foreign_keys
--- moves the foreign-key check to that COMMIT, which is what lets a parent table be dropped
--- mid-transaction; by then application.campaign_id points at the rebuilt campaign again.
-
-PRAGMA defer_foreign_keys = ON;
+-- BEGIN/COMMIT: the runner wraps the whole file in one transaction, runs it with foreign keys
+-- switched off (deferring is not enough -- see run_migrations) and verifies the result with
+-- PRAGMA foreign_key_check before it commits.
 
 -- ---------------------------------------------------------------- campaign.kind
 

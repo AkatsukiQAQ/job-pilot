@@ -112,6 +112,62 @@ def test_checksum_guard(tmp_path: Path) -> None:
     c.close()
 
 
+def test_migrations_carry_existing_rows_across_a_table_rebuild(tmp_path: Path) -> None:
+    """Every later migration, run over a database that already holds the user's data.
+
+    An empty database says nothing about a rebuild: dropping a parent table performs an implicit
+    DELETE, and with foreign keys merely deferred the commit fails on rows that are perfectly
+    consistent by then. That only shows up when the tables are not empty.
+    """
+    only_first = tmp_path / "mig"
+    only_first.mkdir()
+    version, name, sql = next(iter(list_migrations(default_migrations_dir())))
+    (only_first / f"{version:04d}_{name}.sql").write_text(sql, encoding="utf-8")
+
+    db = tmp_path / "data.db"
+    c = connect(db)
+    run_migrations(c, only_first)
+    c.executescript(
+        """
+        INSERT INTO campaign(campaign_id, name, kind, region_pack)
+            VALUES (1, 'Cycle', 'newgrad', 'japan');
+        INSERT INTO company(company_id, name, name_norm) VALUES (1, 'Acme', 'acme');
+        INSERT INTO application(application_id, campaign_id, company_id, track, role_norm)
+            VALUES (1, 1, 1, 'newgrad', '');
+        INSERT INTO application_event(application_id, event_type, occurred_at, source)
+            VALUES (1, 'interview', '2026-04-01T00:00:00.000Z', 'manual');
+        INSERT INTO email_account(account_id, email, token_ref)
+            VALUES (1, 'me@example.com', 'acct-test');
+        INSERT INTO email_message(msg_id, account_id, gmail_id, thread_id, internal_date_ms,
+                                  raw_format, subject)
+            VALUES (1, 1, 'g1', 't1', 1700000000000, 'full', 'hello');
+        INSERT INTO email_classification(msg_id, is_job_related, category, confidence,
+                                         method, application_id)
+            VALUES (1, 1, 'application_ack', 0.9, 'rule', 1);
+        """
+    )
+    c.commit()
+
+    later = [f"{v:04d}_{n}" for v, n, _ in list_migrations(default_migrations_dir()) if n != name]
+    assert later, "this test only means something once a second migration exists"
+    assert run_migrations(c) == later
+    counts = {
+        t: c.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
+        for t in ("campaign", "application", "application_event", "email_classification")
+    }
+    assert counts == dict.fromkeys(counts, 1)
+    assert c.execute("PRAGMA foreign_key_check").fetchall() == []
+    assert c.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+    # The generated column and the natural key survive the rebuild they are written out of.
+    assert c.execute("SELECT effective_status FROM application").fetchone()[0] == "unrecorded"
+    with pytest.raises(sqlite3.IntegrityError):
+        c.execute(
+            "INSERT INTO application(campaign_id, company_id, track, role_norm)"
+            " VALUES (1, 1, 'newgrad', '')"
+        )
+    c.close()
+
+
 def test_migration_files_have_no_transaction_control_or_seed_rows() -> None:
     for _, name, sql in list_migrations(default_migrations_dir()):
         body = _TRIGGER_RE.sub("", sql)  # trigger bodies legitimately contain INSERT
