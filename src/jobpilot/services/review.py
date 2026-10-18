@@ -17,6 +17,7 @@ from typing import Any
 
 from jobpilot.classify.rules import RuleSet
 from jobpilot.domain import (
+    KIND_DEFAULT_TRACK,
     Application,
     ApplicationCreate,
     Campaign,
@@ -254,6 +255,15 @@ def _write_event(
     return event.event_id
 
 
+def _candidate_company(row: EmailClassification) -> int | None:
+    """The company the classifier resolved, carried in candidates_json alongside the names."""
+    for entry in row.candidates or []:
+        value = entry.get("company_id")
+        if isinstance(value, int):
+            return value
+    return None
+
+
 def _target_application(
     conn: sqlite3.Connection,
     *,
@@ -273,10 +283,16 @@ def _target_application(
         return found
 
     name = (company_name or row.company or "").strip()
-    if not name:
-        raise TargetRequired("no application chosen and no company name given")
-    company_id = pipeline.create_company(conn, rs=rs, name=name, source=SOURCE)
-    chosen_track = track or Track(campaign.kind.value)
+    if name:
+        company_id = pipeline.create_company(conn, rs=rs, name=name, source=SOURCE)
+    else:
+        # No name anywhere, but the resolver may already know whose mail this is -- that is the
+        # whole of review_reason 'no_application': the company is certain, the application is
+        # what is missing. Accepting then means "open one for that company".
+        company_id = _candidate_company(row)
+        if company_id is None:
+            raise TargetRequired("no application chosen and no company name given")
+    chosen_track = track or KIND_DEFAULT_TRACK[campaign.kind]
     existing = [
         a
         for a in applications.list_for_campaign(campaign.campaign_id)
@@ -348,9 +364,10 @@ def accept(
     rs: RuleSet,
     campaign: Campaign,
     review_threshold: float,
+    application_id: int | None = None,
     company_name: str | None = None,
 ) -> None:
-    """Confirm the classifier's own conclusion, optionally under a name the user corrected."""
+    """Confirm the classifier's conclusion, on the target the user picked if they picked one."""
     with transaction(conn):
         row, message = _pending(conn, msg_id)
         events = EventRepo(conn)
@@ -361,7 +378,7 @@ def accept(
             status.recompute(
                 conn, event.application_id, source=SOURCE, review_threshold=review_threshold
             )
-            application_id: int | None = event.application_id
+            target_id: int | None = event.application_id
             event_id: int | None = row.event_id
         else:
             application = _target_application(
@@ -369,21 +386,21 @@ def accept(
                 rs=rs,
                 campaign=campaign,
                 row=row,
-                application_id=row.application_id,
+                application_id=application_id or row.application_id,
                 company_name=company_name,
                 track=None,
             )
-            application_id = application.application_id
+            target_id = application.application_id
             event_id = _write_event(
                 conn,
                 message=message,
                 row=row,
-                application_id=application_id,
+                application_id=target_id,
                 review_threshold=review_threshold,
             )
             _learn(conn, rs=rs, row=row, message=message, company_id=application.company_id)
         ClassificationRepo(conn).set_verdict(
-            msg_id, VERDICT_ACCEPTED, application_id=application_id, event_id=event_id
+            msg_id, VERDICT_ACCEPTED, application_id=target_id, event_id=event_id
         )
         _credit(conn, row, confirmed=True)
 

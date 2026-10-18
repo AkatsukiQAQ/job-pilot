@@ -66,6 +66,7 @@ def decide(msg_id: int, body: VerdictIn, conn: Conn, request: Request) -> Review
                 rs=rs,
                 campaign=campaign,
                 review_threshold=settings.review_threshold,
+                application_id=body.application_id,
                 company_name=body.company_name,
             )
         elif body.verdict == VERDICT_CORRECT:

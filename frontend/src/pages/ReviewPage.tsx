@@ -165,7 +165,16 @@ function Row({
             size="sm"
             variant="outline"
             disabled={verdict.isPending}
-            onClick={() => send({ verdict: 'accept' }, t('review.accept'))}
+            onClick={() =>
+              send(
+                // The name in the box is the user's, so accepting has to carry it: the rules
+                // never name a company any more, and for most rows the box is the only name.
+                creating
+                  ? { verdict: 'accept', company_name: companyName.trim() || null, track: track || null }
+                  : { verdict: 'accept', application_id: Number(target) },
+                t('review.accept'),
+              )
+            }
           >
             {t('review.accept')}
           </Button>

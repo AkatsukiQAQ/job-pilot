@@ -318,6 +318,14 @@ items:
     scope: body
     verified: true
     source_url: https://directscout.recruit.co.jp/biz/guide/article/810/
+  - phrase: '次の(選考|ステップ|段階)(へ|に)(は)?(お)?進(み|んで)いただ(けない|けず|けません|くことができ(ない|ません))'
+    category: rejection
+    weight: 3.0
+    regex: true
+    core: true
+    scope: any
+    verified: false  # wording observed in the wild; no vendor page documents it
+    source_url: null
   - phrase: '不採用'
     category: rejection
     weight: 3.0
@@ -347,7 +355,7 @@ items:
     scope: body
     verified: true
     source_url: https://biz.ababa.co.jp/guide/oinori-mail-temp/
-  - phrase: '慎重に(選考|検討)(を)?(重ね|進め)'
+  - phrase: '慎重に(選考|検討)(を)?(重ね|進め|させていただ|いたしました)'
     category: rejection
     weight: 1.5
     regex: true
