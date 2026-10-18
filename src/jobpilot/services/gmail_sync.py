@@ -205,7 +205,7 @@ def sync_account(
             mode = MODE_FULL
         outcome.mode = mode
         if mode == MODE_FULL:
-            cursor, since = _full(
+            cursor = _full(
                 conn,
                 settings=settings,
                 account=account,
@@ -216,10 +216,16 @@ def sync_account(
                 state=state,
                 report=report,
             )
-            # Re-read the whole window, not just what has no classification: a message whose
-            # application the user deleted keeps its classification row, so "unclassified" would
-            # skip exactly the ones this button exists to bring back.
-            reread = EmailRepo(conn).list_since(account.account_id, since_ms=since * 1000)
+            # Everything stored, not just what has no classification: a message whose
+            # application the user deleted keeps its classification row, so "unclassified"
+            # would skip exactly the ones this button exists to bring back.
+            #
+            # And everything *stored*, not everything in the window: the window is about how
+            # far back to ask Gmail, which is a quota question. Re-reading mail that is already
+            # on disk costs nothing, and bounding it by the cycle's start date meant that
+            # moving that date forward quietly froze every older message on whatever the rules
+            # thought of it last time, with no way to reach it again.
+            reread = EmailRepo(conn).list_since(account.account_id, since_ms=0)
         elif mode == MODE_BACKFILL:
             cursor = _backfill(
                 conn,
@@ -429,7 +435,7 @@ def _full(
     campaign: Campaign | None,
     state: SyncProgress,
     report: Callable[[], None],
-) -> tuple[str, int]:
+) -> str:
     """Re-list the whole cycle, fill the gaps, and fetch the bodies the rules now ask for.
 
     The incremental path only ever looks past the cursor, so three things stay out of reach
@@ -437,9 +443,8 @@ def _full(
     deleted (their classification row survives, so nothing picks them up again), and bodies the
     rules did not want back when the message was first seen.
 
-    Returns the new cursor and the epoch second the window starts at, which the caller reuses to
-    pick the messages worth re-reading. Nothing is deleted here -- a re-sync only adds and
-    updates, and a message the user has ruled on is skipped by process_message.
+    Returns the new cursor. Nothing is deleted here -- a re-sync only adds and updates, and a
+    message the user has ruled on is skipped by process_message.
     """
     profile = gmail_api.fetch_profile(service, budget)
     fresh_cursor = str(profile.get("historyId") or "")
@@ -467,7 +472,7 @@ def _full(
     EmailAccountRepo(conn).set_backfill_state(
         account.account_id, from_history_id=fresh_cursor, done=True, history_id=fresh_cursor
     )
-    return fresh_cursor, since
+    return fresh_cursor
 
 
 def _cycle_start(settings: Settings, campaign: Campaign | None) -> int:
@@ -707,10 +712,15 @@ def _classify_pending(
     report()
 
 
-# The classification rows a reset touches: the ones whose application is about to disappear.
-# A verdict on a hand-entered application still stands, and so does an "ignore" on a message
-# that was never attached to anything.
-_RESET_SCOPE = "application_id IN (SELECT application_id FROM application WHERE origin = 'auto')"
+# The classification rows a reset touches. Two kinds, and the second one is the trap: an
+# accepted message whose application the user later deleted keeps its verdict and loses its
+# link, and a verdict is what makes the pipeline skip a message for good -- so without this it
+# would never be read again by anything. A verdict on a hand-entered application still stands,
+# and so does an "ignore" on a message that was never attached to anything.
+_RESET_SCOPE = (
+    "application_id IN (SELECT application_id FROM application WHERE origin = 'auto')"
+    " OR (application_id IS NULL AND user_verdict IN ('accepted', 'corrected'))"
+)
 # A company nobody applied to and that is not the user's employer is one this pass invented.
 _ORPHAN_COMPANY = (
     "c.is_current_employer = 0 AND NOT EXISTS"

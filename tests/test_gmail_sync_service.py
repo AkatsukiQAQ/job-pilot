@@ -585,3 +585,66 @@ def test_html_only_bodies_still_yield_text(conn, settings: Settings, account, rs
     assert stored.body_text and "Thanks for applying" in stored.body_text
     assert stored.body_urls
     assert b64  # imported helper stays referenced for future fixtures
+
+
+def test_a_full_resync_re_reads_mail_from_before_the_cycle_start(
+    conn, settings: Settings, account, rs, campaign
+) -> None:
+    """The cycle's start date bounds what is fetched, not what is re-read.
+
+    Moving that date forward used to freeze every older message on whatever the rules made of
+    it last time: the re-read list was cut to the same window, so no button could reach them.
+    """
+    CampaignRepo(conn).update(
+        campaign.campaign_id,
+        CampaignCreate(
+            name=campaign.name,
+            kind=campaign.kind,
+            region_pack=campaign.region_pack,
+            starts_on=date(2026, 6, 1),
+        ),
+    )
+    fresh = CampaignRepo(conn).get(campaign.campaign_id)
+    assert fresh is not None
+
+    old = ats_message("old1", subject="Thank you for applying to Acme", body="Thanks.")
+    old["internalDate"] = str(int(datetime(2026, 2, 1, tzinfo=UTC).timestamp() * 1000))
+    svc = service([old])
+    sync(conn, settings, account, svc, rs, fresh)
+    stored = EmailRepo(conn).get_by_gmail_id(account.account_id, "old1")
+    assert stored is not None
+    # Forget what was decided about it, the way an older ruleset would have left it.
+    conn.execute("DELETE FROM email_classification WHERE msg_id = ?", (stored.msg_id,))
+    conn.commit()
+
+    account_now = EmailAccountRepo(conn).get(account.account_id)
+    assert account_now is not None
+    sync(conn, settings, account_now, svc, rs, fresh, full=True)
+    assert ClassificationRepo(conn).get(stored.msg_id) is not None
+
+
+def test_reset_auto_frees_a_verdict_whose_application_is_gone(
+    conn, settings: Settings, account, rs, campaign
+) -> None:
+    """A verdict makes the pipeline skip a message for good, which is right until the row it
+    pointed at is deleted -- then the message is invisible to every pass there is."""
+    mine = manual.add_application(
+        conn, campaign_id=campaign.campaign_id, company_name="Acme", track=Track.NEWGRAD
+    )[0]
+    svc = service(
+        [ats_message("m1", subject="Thank you for applying to Acme", body="Thanks for applying.")]
+    )
+    sync(conn, settings, account, svc, rs, campaign)
+    stored = EmailRepo(conn).get_by_gmail_id(account.account_id, "m1")
+    assert stored is not None
+    ClassificationRepo(conn).set_verdict(
+        stored.msg_id, "accepted", application_id=mine.application_id
+    )
+    manual.delete_application(conn, application_id=mine.application_id)
+    stranded = ClassificationRepo(conn).get(stored.msg_id)
+    assert stranded is not None and stranded.application_id is None
+    assert stranded.user_verdict == "accepted"
+
+    gmail_sync.reset_auto(conn)
+    freed = ClassificationRepo(conn).get(stored.msg_id)
+    assert freed is not None and freed.user_verdict is None
