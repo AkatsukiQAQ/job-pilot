@@ -231,7 +231,9 @@ CATEGORY_DEFAULT_EVENT: Final[dict[EmailCategory, EventType | None]] = {
     EmailCategory.REJECTION: EventType.REJECTION,
     EmailCategory.WITHDRAWAL_ACK: EventType.WITHDRAWN,
     EmailCategory.PORTAL_UPDATE: EventType.PORTAL_CHECK_REQUIRED,
-    EmailCategory.REMINDER: None,
+    # A note, which is silent by design: a reminder of tomorrow's interview belongs on that
+    # interview's timeline without pretending to be a stage of its own.
+    EmailCategory.REMINDER: EventType.NOTE,
     EmailCategory.EVENT: EventType.NOTE,
     EmailCategory.OUTREACH: EventType.NOTE,
     EmailCategory.NEWSLETTER: None,
@@ -244,12 +246,20 @@ CATEGORY_DEFAULT_EVENT: Final[dict[EmailCategory, EventType | None]] = {
 # invitation, a scout mail and a "we left you a message on the portal" stub are mailing lists,
 # not applications, so with no application to join they are stored and left alone.
 ATTACH_ONLY_CATEGORIES: Final[frozenset[EmailCategory]] = frozenset(
-    {EmailCategory.EVENT, EmailCategory.OUTREACH, EmailCategory.PORTAL_UPDATE}
+    {
+        EmailCategory.EVENT,
+        EmailCategory.OUTREACH,
+        EmailCategory.PORTAL_UPDATE,
+        # A reminder of an interview is worth a line on that interview's timeline and nothing
+        # at all without one. It used to be dropped outright, which is how "tomorrow's
+        # interview" vanished from a process that was visibly stalling.
+        EmailCategory.REMINDER,
+    }
 )
 
 # Categories that never create applications or events (stored for search only).
 NON_PROCESS_CATEGORIES: Final[frozenset[EmailCategory]] = frozenset(
-    {EmailCategory.NEWSLETTER, EmailCategory.SYSTEM, EmailCategory.OTHER, EmailCategory.REMINDER}
+    {EmailCategory.NEWSLETTER, EmailCategory.SYSTEM, EmailCategory.OTHER}
 )
 
 # The track a new application starts on when the mail itself says nothing. Contract work has no

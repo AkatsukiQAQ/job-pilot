@@ -70,6 +70,12 @@ class Settings(BaseSettings):
     # LLM (decision D8: model ids only from config, "provider:model-id")
     classifier_model: str | None = None
     chat_model: str | None = None
+    # Which second opinion the classifier may ask when its own rules cannot settle a message
+    # (decision D44). 'rules' keeps everything local and offline, which is the default.
+    triage: str = "rules"
+    llm_timeout_seconds: float = Field(default=20.0, ge=1.0, le=120.0)
+    # Base URL of an OpenAI-compatible server (Ollama, LM Studio, vLLM) for triage=openai_compat.
+    llm_base_url: str | None = None
 
     # secrets
     secret_backend: SecretBackend = "auto"

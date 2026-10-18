@@ -20,8 +20,10 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from jobpilot.classify import extract, phrases, pii
+from jobpilot.classify import triage as triage_port
 from jobpilot.classify.rules import RuleSet, SenderHit, UrlHit, match_sender, match_urls
 from jobpilot.classify.rules import phrase_rule_id as _phrase_rule_id
+from jobpilot.classify.triage import Triager, TriageRequest, TriageVerdict
 from jobpilot.connectors.gmail.parse import get_body_urls
 from jobpilot.domain import (
     ATTACH_ONLY_CATEGORIES,
@@ -235,8 +237,14 @@ def classify_message(
     own_addresses: frozenset[str] = frozenset(),
     review_threshold: float = DEFAULT_REVIEW_THRESHOLD,
     demoted: frozenset[str] = frozenset(),
+    triage: Triager | None = None,
 ) -> tuple[EmailClassificationCreate, phrases.PhraseResult]:
-    """Pure rules-and-phrases verdict for one stored message."""
+    """What the rules make of one stored message, with a second opinion when they are unsure.
+
+    Pure and offline unless a ``triage`` backend is injected -- which is the point of injecting
+    it rather than importing one: the tests, the region-pack work and every default install run
+    the same code path with no network in it.
+    """
     sender = _sender_hit(rs, message)
     url_hits = match_urls(rs, message.body_urls)
     result = phrases.score(rs.phrases, subject=message.subject, body=_text_body(message))
@@ -273,6 +281,15 @@ def classify_message(
         confidence = min(confidence, review_threshold - 0.01)
         review_reason = ReviewReason.UNVERIFIED_RULE
 
+    # Only what the rules could not settle is worth asking about (decision D45): a confident
+    # rule hit is cheaper, faster and auditable, and must not be overturned by a guess.
+    second: TriageVerdict | None = None
+    if triage is not None and _is_unsettled(category, confidence, review_threshold):
+        second = _ask_triage(triage, message)
+        if second is not None:
+            category, confidence = second.category.value, second.confidence
+            review_reason = None
+
     found = extract.extract(
         rs,
         body=message.body_text,
@@ -292,8 +309,15 @@ def classify_message(
             is_job_related=is_job_related,
             category=resolved,
             confidence=round(confidence, 3),
-            method=ClassifyMethod.RULE,
-            company=resolve.pick_company_name(_company_names(rs, message, sender)),
+            method=ClassifyMethod.LLM if second is not None else ClassifyMethod.RULE,
+            model=second.backend if second is not None else None,
+            prompt_version=triage_port.PROMPT_VERSION if second is not None else None,
+            company=resolve.pick_company_name(
+                # The model's name is a proposal of last resort: it only gets a say when the
+                # deterministic candidates came up empty, and even then a human confirms it.
+                _company_names(rs, message, sender)
+                or ([second.company] if second is not None and second.company else [])
+            ),
             company_slug=_slug(sender, url_hits),
             ats=sender.rule.platform
             if sender
@@ -305,13 +329,40 @@ def classify_message(
             meeting_link_pending=found.meeting_link_pending,
             portal_url=found.portal_url,
             language=message.language,
-            rule_id=decision.rule_id,
+            rule_id=None if second is not None else decision.rule_id,
             scores=dict(result.scores) or None,
             needs_review=needs_review,
             review_reason=(review_reason or ReviewReason.LOW_CONFIDENCE) if needs_review else None,
         ),
         result,
     )
+
+
+def _is_unsettled(category: str, confidence: float, review_threshold: float) -> bool:
+    """Whether the rules left this message open enough to be worth a second opinion."""
+    return category == EmailCategory.OTHER.value or confidence < review_threshold
+
+
+def _ask_triage(triage: Triager, message: EmailMessage) -> TriageVerdict | None:
+    """Put the scrubbed message to the backend. A failure there is never a failure here.
+
+    The *_public columns exist for exactly this (REQUIREMENTS 3.8): the recruiter's name,
+    address and phone number say nothing about which stage a message announces, so they do not
+    leave the machine. Links stay home too -- the URL rules already extracted the meeting and
+    portal addresses deterministically.
+    """
+    request = TriageRequest(
+        subject=message.subject_public or "",
+        snippet=message.snippet_public or "",
+        from_domain=message.from_domain,
+        language=message.language,
+    )
+    if not request.subject and not request.snippet:
+        return None
+    try:
+        return triage.triage(request)
+    except Exception:
+        return None
 
 
 def _slug(sender: SenderHit | None, url_hits: list[UrlHit]) -> str | None:
@@ -446,6 +497,7 @@ def process_message(
     review_threshold: float = DEFAULT_REVIEW_THRESHOLD,
     own_addresses: frozenset[str] = frozenset(),
     demoted: frozenset[str] = frozenset(),
+    triage: Triager | None = None,
     source: str = SOURCE,
 ) -> ProcessResult:
     """Classify one stored message and write what it implies, in a single transaction."""
@@ -467,6 +519,7 @@ def process_message(
         own_addresses=own_addresses,
         review_threshold=review_threshold,
         demoted=demoted,
+        triage=triage,
     )
     with transaction(conn):
         if not create.is_job_related or EmailCategory(create.category) in NON_PROCESS_CATEGORIES:

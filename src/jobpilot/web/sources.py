@@ -12,6 +12,7 @@ from typing import Any
 
 from fastapi import APIRouter, Request
 
+from jobpilot.classify import triage as triage_port
 from jobpilot.connectors.gmail import auth as gmail_auth
 from jobpilot.connectors.gmail import sync as gmail_api
 from jobpilot.connectors.gmail.readonly_http import (
@@ -176,6 +177,7 @@ def start_sync(account_id: int, body: SyncIn, conn: Conn, request: Request) -> J
                 campaign=worker_campaign,
                 backfill_days=body.backfill_days,
                 full=body.full,
+                triage=triage_port.from_settings(settings, build_secret_store(settings)),
                 progress=lambda state: setattr(job, "progress", state.as_dict()),
             )
         finally:

@@ -23,6 +23,7 @@ from rich.table import Table
 
 from jobpilot import get_version
 from jobpilot.classify import rules
+from jobpilot.classify import triage as triage_port
 from jobpilot.connectors.gmail import auth as gmail_auth
 from jobpilot.connectors.gmail import readonly_http as gmail_http
 from jobpilot.connectors.gmail import sync as gmail_api
@@ -35,7 +36,7 @@ from jobpilot.secrets import (
     SecretStore,
     build_secret_store,
 )
-from jobpilot.services import gmail_sync
+from jobpilot.services import gmail_sync, manual
 from jobpilot.settings import Settings
 from jobpilot.store.db import (
     connect,
@@ -365,6 +366,15 @@ def auth_google(
     console.print(f"next: `jobpilot sync --backfill-days {s.backfill_days}`")
 
 
+def _triager(app_ctx: AppContext) -> Any:
+    """The configured second opinion, or None. A misconfigured backend fails loudly here
+    rather than silently classifying everything with the rules and leaving no trace."""
+    try:
+        return triage_port.from_settings(app_ctx.settings, app_ctx.secrets())
+    except (ValueError, SecretError) as e:
+        raise _fail(str(e)) from e
+
+
 def _accounts_to_sync(conn: sqlite3.Connection, address: str | None) -> list[Any]:
     accounts = EmailAccountRepo(conn)
     if address:
@@ -444,7 +454,12 @@ def sync_cmd(
     if reclassify or reset_auto:
         target = _accounts_to_sync(conn, account)[0] if account else None
         outcome = gmail_sync.reclassify_account(
-            conn, settings=s, rs=rs, campaign=campaign, account=target
+            conn,
+            settings=s,
+            rs=rs,
+            campaign=campaign,
+            account=target,
+            triage=_triager(app_ctx),
         )
         _print_sync([outcome])
         return
@@ -478,6 +493,7 @@ def sync_cmd(
                 campaign=campaign,
                 backfill_days=backfill_days,
                 full=full,
+                triage=_triager(app_ctx),
             )
         )
     _print_sync(outcomes)
@@ -607,6 +623,39 @@ def company_employer(
         return
     for c in current:
         console.print(f"{c.name} (domain: {c.domain or '-'})")
+
+
+@company_app.command("merge")
+def company_merge(
+    ctx: typer.Context,
+    keep: Annotated[str, typer.Argument(help="The name to keep.")],
+    drop: Annotated[str, typer.Argument(help="The duplicate to fold into it.")],
+) -> None:
+    """Fold a duplicate company row into the one you are keeping.
+
+    One employer can reach a mailbox under several names -- through an ATS, through its own
+    domain, in two scripts -- and the applications then live on one row while half the mail
+    resolves to the other. The duplicate's aliases move too, so the split cannot reopen.
+    """
+    app_ctx = _ctx(ctx)
+    conn = app_ctx.db()
+    companies = CompanyRepo(conn)
+    survivor = companies.get_by_norm(nfkc(keep).casefold())
+    victim = companies.get_by_norm(nfkc(drop).casefold())
+    for label, found in (("--keep", survivor), ("--drop", victim)):
+        if found is None:
+            raise _fail(f"no company matching {label} on the board")
+    assert survivor is not None and victim is not None
+    try:
+        result = manual.merge_companies(
+            conn, keep_id=survivor.company_id, drop_id=victim.company_id
+        )
+    except manual.MergeConflict as e:
+        raise _fail(str(e)) from e
+    console.print(
+        f"merged {result.dropped_name!r} into {survivor.name!r}:"
+        f" {result.applications} applications, {result.aliases} aliases moved"
+    )
 
 
 @auth_app.command("list")

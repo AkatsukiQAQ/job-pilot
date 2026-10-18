@@ -26,6 +26,7 @@ from typing import Any
 
 from jobpilot.classify import phrases, pii
 from jobpilot.classify.rules import RuleSet, load_rules, match_sender, rule_rows
+from jobpilot.classify.triage import Triager
 from jobpilot.connectors.gmail import auth as gmail_auth
 from jobpilot.connectors.gmail import parse as gmail_parse
 from jobpilot.connectors.gmail import sync as gmail_api
@@ -177,6 +178,7 @@ def sync_account(
     campaign: Campaign | None,
     backfill_days: int | None = None,
     full: bool = False,
+    triage: Triager | None = None,
     progress: ProgressHook | None = None,
 ) -> SyncOutcome:
     """Bring one mailbox up to date and classify whatever landed.
@@ -263,6 +265,7 @@ def sync_account(
             report=report,
             account_id=account.account_id,
             messages=reread,
+            triage=triage,
         )
         state.phase = "done"
         report()
@@ -660,6 +663,7 @@ def _classify_pending(
     report: Callable[[], None],
     account_id: int | None = None,
     messages: list[EmailMessage] | None = None,
+    triage: Triager | None = None,
 ) -> None:
     """Run the pipeline over every message that has no classification yet."""
     if campaign is None:
@@ -681,6 +685,7 @@ def _classify_pending(
                 review_threshold=settings.review_threshold,
                 own_addresses=addresses,
                 demoted=demoted,
+                triage=triage,
             )
         except Exception:
             state.errors += 1
@@ -768,6 +773,7 @@ def reclassify_account(
     rs: RuleSet,
     campaign: Campaign | None,
     account: EmailAccount | None = None,
+    triage: Triager | None = None,
     progress: ProgressHook | None = None,
 ) -> SyncOutcome:
     """Re-run the rules over mail already stored locally. No Gmail request is made.
@@ -804,6 +810,7 @@ def reclassify_account(
         state=state,
         report=report,
         messages=messages,
+        triage=triage,
     )
     state.phase = "done"
     report()

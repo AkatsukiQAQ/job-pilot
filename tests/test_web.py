@@ -759,3 +759,16 @@ def test_non_loopback_bind_without_auth_is_refused(tmp_path: Path) -> None:
         create_app(Settings(host="0.0.0.0"), dist_dir=tmp_path / "no-dist")
     with pytest.raises(RuntimeError):
         create_app(Settings(), dist_dir=tmp_path / "no-dist", bind_host="0.0.0.0")
+
+
+def test_a_shared_llm_key_blocks_the_first_deployment(tmp_path: Path) -> None:
+    """The handoff is a tripwire, not a note: everything about the key store assumes one
+    person on one machine, and a deployment is exactly when that stops being true."""
+    settings = Settings(host="0.0.0.0", auth_mode="password", triage="anthropic")
+    with pytest.raises(RuntimeError, match=r"docs/handoff/cloud-secrets\.md"):
+        create_app(settings, dist_dir=tmp_path / "no-dist")
+    # Local triage sends nothing anywhere, so there is no key to share.
+    create_app(
+        Settings(host="0.0.0.0", auth_mode="password", triage="rules"),
+        dist_dir=tmp_path / "no-dist",
+    )

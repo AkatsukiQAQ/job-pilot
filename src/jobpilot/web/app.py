@@ -21,6 +21,9 @@ from jobpilot.web.sources import router as sources_router
 DIST_DIR = Path(__file__).resolve().parents[3] / "frontend" / "dist"
 
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
+# Triage backends that send nothing anywhere, so no key is at stake.
+LOCAL_TRIAGE = ("rules", "none", "off", "")
+CLOUD_SECRETS_DOC = "docs/handoff/cloud-secrets.md"
 
 
 def create_app(
@@ -32,6 +35,14 @@ def create_app(
         raise RuntimeError(
             f"refusing to serve on {effective_host!r} with JOBPILOT_AUTH_MODE=none: auth modes are"
             " not implemented yet, bind to 127.0.0.1 / localhost instead"
+        )
+    if effective_host not in LOOPBACK_HOSTS and settings.triage not in LOCAL_TRIAGE:
+        # A tripwire rather than a note nobody reads: everything about the key store assumes one
+        # person on one machine, and the first deployment is exactly when that stops being true.
+        raise RuntimeError(
+            f"refusing to serve on {effective_host!r} with JOBPILOT_TRIAGE={settings.triage!r}:"
+            f" the API key would be shared by every visitor. Read {CLOUD_SECRETS_DOC} first"
+            " (per-user keys, a real secret manager, a spending limit)."
         )
 
     conn = connect(settings.db_path)

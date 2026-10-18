@@ -10,6 +10,7 @@ import pytest
 from jobpilot.classify.rules import load_rules, rule_rows
 from jobpilot.domain import (
     DEFAULT_REVIEW_THRESHOLD,
+    AliasKind,
     ApplicationCreate,
     ApplicationStatus,
     Campaign,
@@ -19,7 +20,7 @@ from jobpilot.domain import (
     Origin,
     Track,
 )
-from jobpilot.services import pipeline, resolve, review
+from jobpilot.services import manual, pipeline, resolve, review
 from jobpilot.store.repo import (
     ApplicationRepo,
     CampaignRepo,
@@ -425,3 +426,56 @@ def test_a_user_confirmed_event_is_never_dropped_by_a_verdict(conn, rs, campaign
     EventRepo(conn).confirm(result.event_id)
     review.ignore(conn, result.msg_id, review_threshold=THRESHOLD)
     assert EventRepo(conn).get(result.event_id) is not None
+
+
+# ---------------------------------------------------------------------------- merging companies
+
+
+def test_merging_two_rows_for_one_employer_moves_everything(conn, rs, campaign) -> None:
+    """One employer under two spellings: the applications live on one row, half the mail on
+    the other. Merging has to move the aliases too, or the next message splits them again."""
+    keep = CompanyRepo(conn).add(CompanyCreate(name="M3", name_norm="m3"))
+    drop = CompanyRepo(conn).add(
+        CompanyCreate(name="M3 Inc. People Success", name_norm="m3incpeoplesuccess")
+    )
+    CompanyRepo(conn).add_alias(AliasKind.DOMAIN, "m3-ats.example", drop.company_id, source="rule")
+    moved = ApplicationRepo(conn).add(
+        ApplicationCreate(
+            campaign_id=campaign.campaign_id,
+            company_id=drop.company_id,
+            track=Track.NEWGRAD,
+            role_norm="",
+            origin=Origin.MANUAL,
+        )
+    )
+
+    result = manual.merge_companies(conn, keep_id=keep.company_id, drop_id=drop.company_id)
+
+    assert result.applications == 1
+    assert result.dropped_name == "M3 Inc. People Success"
+    assert CompanyRepo(conn).get(drop.company_id) is None
+    after = ApplicationRepo(conn).get(moved.application_id)
+    assert after is not None and after.company_id == keep.company_id
+    # Both the domain the duplicate owned and its own name now point at the survivor.
+    assert CompanyRepo(conn).find_alias(AliasKind.DOMAIN, "m3-ats.example") == keep
+    assert CompanyRepo(conn).find_alias(AliasKind.NAME, "m3incpeoplesuccess") == keep
+    assert audit_rows(conn, "company.merge")
+
+
+def test_merging_refuses_when_both_rows_hold_the_same_application(conn, rs, campaign) -> None:
+    keep = CompanyRepo(conn).add(CompanyCreate(name="M3", name_norm="m3"))
+    drop = CompanyRepo(conn).add(CompanyCreate(name="M3 K.K.", name_norm="m3kk"))
+    for company_id in (keep.company_id, drop.company_id):
+        ApplicationRepo(conn).add(
+            ApplicationCreate(
+                campaign_id=campaign.campaign_id,
+                company_id=company_id,
+                track=Track.NEWGRAD,
+                role_norm="",
+                origin=Origin.MANUAL,
+            )
+        )
+    with pytest.raises(manual.MergeConflict):
+        manual.merge_companies(conn, keep_id=keep.company_id, drop_id=drop.company_id)
+    # Refused means nothing moved.
+    assert CompanyRepo(conn).get(drop.company_id) is not None
