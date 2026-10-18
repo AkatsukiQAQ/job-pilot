@@ -319,6 +319,7 @@ export const zh: Record<Key, string> = {
   'sources.never': '尚未同步',
   'sources.backfilling': '回填中',
   'sources.syncing': '同步中',
+  'sources.classifying': '重新分类',
   'sources.progress': '{done} / {total}',
   'sources.empty.title': '还没有连接邮箱',
   'sources.empty.body': '添加一个邮箱，选考流程就会自己出现在看板上。',

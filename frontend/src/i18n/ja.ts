@@ -319,6 +319,7 @@ export const ja: Record<Key, string> = {
   'sources.never': '未同期',
   'sources.backfilling': '取り込み中',
   'sources.syncing': '同期中',
+  'sources.classifying': '再分類中',
   'sources.progress': '{done} / {total}',
   'sources.empty.title': 'メールボックスが未接続です',
   'sources.empty.body': 'メールボックスを追加すると、選考の状況がボードに自動で現れます。',

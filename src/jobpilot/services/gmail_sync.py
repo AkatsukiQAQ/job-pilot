@@ -668,14 +668,23 @@ def _classify_pending(
     """Run the pipeline over every message that has no classification yet."""
     if campaign is None:
         return
-    state.phase = "classifying"
-    report()
     addresses = own_addresses(conn)
     demoted = pipeline.demoted_rules(conn)
-    pending = messages if messages is not None else list(EmailRepo(conn).iter_unclassified())
+    pending = [
+        m
+        for m in (messages if messages is not None else EmailRepo(conn).iter_unclassified())
+        if account_id is None or m.account_id == account_id
+    ]
+    # The counter changes what it counts here, because so does the work: fetching was about
+    # the few messages Gmail still had to hand over, and reading is about every message in the
+    # window. Leaving it on the fetch total showed "7 / 7" for the whole of a thousand-message
+    # re-read.
+    state.phase = "classifying"
+    state.total = len(pending)
+    state.done = 0
+    report()
     for message in pending:
-        if account_id is not None and message.account_id != account_id:
-            continue
+        state.done += 1  # counted on entry: a message that fails still took its turn
         try:
             result = pipeline.process_message(
                 conn,

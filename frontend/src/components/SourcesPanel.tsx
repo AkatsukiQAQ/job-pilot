@@ -73,7 +73,7 @@ function JobLine({ job }: { job: JobOut }) {
   const done = p.done ?? 0;
   const phase =
     p.phase === 'classifying'
-      ? t('sources.syncing')
+      ? t('sources.classifying')
       : p.phase === 'upgrading'
         ? t('sources.upgrading')
         : t('sources.backfilling');

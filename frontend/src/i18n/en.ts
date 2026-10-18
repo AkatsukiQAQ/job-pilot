@@ -319,6 +319,7 @@ export const en = {
   'sources.never': 'Never',
   'sources.backfilling': 'Backfilling',
   'sources.syncing': 'Syncing',
+  'sources.classifying': 'Re-reading',
   'sources.progress': '{done} / {total}',
   'sources.empty.title': 'No mailbox connected yet',
   'sources.empty.body': 'Add a mailbox to have your selection processes appear on the board by themselves.',
