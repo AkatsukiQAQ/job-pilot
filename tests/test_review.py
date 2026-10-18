@@ -376,6 +376,48 @@ def test_a_verdict_survives_reclassification(conn, rs, campaign) -> None:
     assert stored.user_verdict == "accepted"
 
 
+def test_one_verdict_settles_the_rest_of_that_company(conn, rs, campaign) -> None:
+    """The expensive click is naming the company; its other mail should follow for free.
+
+    A mailbox holds a dozen messages per employer, so asking once per message would make the
+    queue a transcription job. The alias the verdict just learned is enough for the siblings to
+    resolve themselves, which is what settle_pending walks the queue for.
+    """
+    first = ingest(conn, rs, campaign, sonar_mail("s1"))
+    second = ingest(conn, rs, campaign, sonar_mail("s2", day=1))
+    third = ingest(conn, rs, campaign, sonar_mail("s3", day=2))
+    assert ClassificationRepo(conn).count_needs_review() == 3
+
+    application_id = seed_application(conn, campaign)
+    review.correct(
+        conn,
+        first.msg_id,
+        rs=rs,
+        campaign=campaign,
+        review_threshold=THRESHOLD,
+        application_id=application_id,
+    )
+    settled = review.settle_pending(conn, rs=rs, campaign=campaign, review_threshold=THRESHOLD)
+
+    assert settled == 2
+    assert ClassificationRepo(conn).count_needs_review() == 0
+    for msg_id in (second.msg_id, third.msg_id):
+        row = ClassificationRepo(conn).get(msg_id)
+        assert row is not None and row.application_id == application_id
+        # Settled by the resolver, not by a human: no verdict is invented on the user's behalf.
+        assert row.user_verdict is None
+
+
+def test_settling_leaves_an_ignored_message_alone(conn, rs, campaign) -> None:
+    kept = ingest(conn, rs, campaign, sonar_mail("s1"))
+    review.ignore(conn, kept.msg_id, review_threshold=THRESHOLD)
+    seed_application(conn, campaign)
+    review.settle_pending(conn, rs=rs, campaign=campaign, review_threshold=THRESHOLD)
+    row = ClassificationRepo(conn).get(kept.msg_id)
+    assert row is not None and row.user_verdict == "rejected"
+    assert row.application_id is None
+
+
 def test_a_user_confirmed_event_is_never_dropped_by_a_verdict(conn, rs, campaign) -> None:
     """Ignoring must not delete an event the user already edited or confirmed."""
     result = pending_on_existing(conn, rs, campaign)

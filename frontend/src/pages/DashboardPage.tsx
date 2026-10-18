@@ -16,10 +16,10 @@ import { STATUS_GROUPS, healthIsHollow, type StatusGroup } from '@/lib/status';
 import { useToast } from '@/lib/toast';
 import type { Dashboard, Kind, UpcomingItem } from '@/lib/types';
 
-const GREETING_KEY: Partial<Record<Kind, 'dashboard.greeting.intern' | 'dashboard.greeting.newgrad' | 'dashboard.greeting.midcareer'>> = {
-  intern: 'dashboard.greeting.intern',
+const GREETING_KEY: Partial<Record<Kind, 'dashboard.greeting.newgrad' | 'dashboard.greeting.midcareer' | 'dashboard.greeting.contract'>> = {
   newgrad: 'dashboard.greeting.newgrad',
   midcareer: 'dashboard.greeting.midcareer',
+  contract: 'dashboard.greeting.contract',
 };
 
 type UpcomingGroup = 'overdue' | UpcomingItem['kind'];

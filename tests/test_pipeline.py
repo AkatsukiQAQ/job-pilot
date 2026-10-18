@@ -11,6 +11,7 @@ import pytest
 from jobpilot.classify.rules import load_rules, rule_rows
 from jobpilot.domain import (
     AliasKind,
+    Application,
     ApplicationCreate,
     ApplicationStatus,
     Campaign,
@@ -80,6 +81,41 @@ def run(conn, rs, campaign, record, **kwargs) -> pipeline.ProcessResult:
         own_addresses=frozenset({"me@example.com"}),
         **kwargs,
     )
+
+
+@pytest.fixture
+def known(conn: sqlite3.Connection, rs):
+    """A company the user has confirmed once, with nothing on the board for it yet."""
+
+    def make(name: str = "Acme") -> int:
+        return pipeline.create_company(conn, rs=rs, name=name)
+
+    return make
+
+
+@pytest.fixture
+def tracked(conn: sqlite3.Connection, rs, campaign):
+    """An application that already exists, the way the user's own entry would.
+
+    Automatic passes never open one (decision D40) and never name a company (D39), so a test
+    about attaching, events or status has to start from a row a human put there.
+    """
+
+    def make(name: str = "Acme", track: Track = Track.NEWGRAD) -> Application:
+        company_id = pipeline.create_company(conn, rs=rs, name=name)
+        return ApplicationRepo(conn).add(
+            ApplicationCreate(
+                campaign_id=campaign.campaign_id,
+                company_id=company_id,
+                track=track,
+                role_norm="",
+                origin=Origin.MANUAL,
+            ),
+            actor="user",
+            source="test",
+        )
+
+    return make
 
 
 def counts(conn: sqlite3.Connection) -> tuple[int, int]:
@@ -224,7 +260,10 @@ def test_ambiguous_result_notice_waits_for_a_human(conn: sqlite3.Connection, rs)
 # ---------------------------------------------------------------------------- persistence
 
 
-def test_an_application_and_event_are_created(conn: sqlite3.Connection, rs, campaign) -> None:
+def test_an_application_and_event_are_created(
+    conn: sqlite3.Connection, rs, campaign, tracked
+) -> None:
+    tracked()
     record = make_record(
         "new1",
         from_addr="acme@snar.jp",
@@ -234,12 +273,12 @@ def test_an_application_and_event_are_created(conn: sqlite3.Connection, rs, camp
         language="ja",
     )
     result = run(conn, rs, campaign, record)
-    assert result.created_application and result.created_event
+    assert result.created_event
     assert result.application_id is not None
     app = ApplicationRepo(conn).get(result.application_id)
     assert app is not None
-    assert app.origin is Origin.AUTO
-    assert app.channel == "gmail"  # never the ATS name; that is what `ats` is for
+    # The row stays the user's; sync only adds to it (decision D40).
+    assert app.origin is Origin.MANUAL
     assert app.auto_status is ApplicationStatus.PREPARING
 
 
@@ -323,7 +362,6 @@ def test_an_existing_application_is_reused_whatever_role_it_records(
     )
     result = run(conn, rs, campaign, record)
     assert result.application_id == existing.application_id
-    assert result.created_application is False
     assert counts(conn)[0] == 1
 
 
@@ -397,8 +435,9 @@ def test_current_employer_mail_creates_nothing(conn: sqlite3.Connection, rs, cam
 
 
 def test_thread_stickiness_keeps_a_reply_on_its_application(
-    conn: sqlite3.Connection, rs, campaign
+    conn: sqlite3.Connection, rs, campaign, tracked
 ) -> None:
+    tracked()
     first = make_record(
         "thread1",
         thread_id="t1",
@@ -443,7 +482,10 @@ def test_a_decided_message_is_left_alone(conn: sqlite3.Connection, rs, campaign)
     assert stored.user_verdict == "rejected"
 
 
-def test_a_deadline_narrows_but_never_widens(conn: sqlite3.Connection, rs, campaign) -> None:
+def test_a_deadline_narrows_but_never_widens(
+    conn: sqlite3.Connection, rs, campaign, tracked
+) -> None:
+    tracked()
     record = make_record(
         "deadline1",
         from_addr="acme@snar.jp",
@@ -473,7 +515,8 @@ def test_a_deadline_narrows_but_never_widens(conn: sqlite3.Connection, rs, campa
     assert app2 is not None and app2.deadline_at == first_deadline
 
 
-def test_a_portal_stub_becomes_a_to_do(conn: sqlite3.Connection, rs, campaign) -> None:
+def test_a_portal_stub_becomes_a_to_do(conn: sqlite3.Connection, rs, campaign, tracked) -> None:
+    tracked()
     record = make_record(
         "portal1",
         from_addr="acme@snar.jp",
@@ -494,13 +537,15 @@ def test_a_portal_stub_becomes_a_to_do(conn: sqlite3.Connection, rs, campaign) -
 
 
 def test_a_notice_that_only_points_at_the_portal_still_becomes_a_to_do(
-    conn: sqlite3.Connection, rs, campaign
+    conn: sqlite3.Connection, rs, campaign, tracked
 ) -> None:
     """The stub that says nothing but "we left you a message on the site".
 
     Whole processes end this way: the result never reaches the mailbox, so a message like this
-    has to leave a visible to-do rather than a silence the board later calls ghosting.
+    has to leave a visible to-do rather than a silence the board later calls ghosting -- but
+    only on a process that already exists, since the stub itself proves nothing.
     """
+    tracked()
     record = make_record(
         "portal2",
         from_addr="acme@snar.jp",
@@ -515,7 +560,7 @@ def test_a_notice_that_only_points_at_the_portal_still_becomes_a_to_do(
     assert result.category == EmailCategory.PORTAL_UPDATE
     assert result.application_id is not None
     events = EventRepo(conn).list_for(result.application_id)
-    assert [e.event_type for e in events] == [EventType.PORTAL_CHECK_REQUIRED]
+    assert EventType.PORTAL_CHECK_REQUIRED in [e.event_type for e in events]
     app = ApplicationRepo(conn).get(result.application_id)
     assert app is not None and app.next_action == pipeline.NEXT_ACTION_PORTAL
     assert app.portal_url == "https://acme.snar.jp/login.aspx"
@@ -565,7 +610,11 @@ def test_a_nickname_in_the_address_is_still_a_person(
 def test_a_company_in_the_display_name_is_still_used(
     conn: sqlite3.Connection, rs, campaign
 ) -> None:
-    """The person test must not swallow the ordinary case of a two-word company name."""
+    """The person test must not swallow the ordinary case of a two-word company name.
+
+    The proposal is what matters now: the rules never write the company row themselves, so what
+    this checks is that the queue offers "Nimbus Labs" for a human to confirm.
+    """
     result = run(
         conn,
         rs,
@@ -578,12 +627,17 @@ def test_a_company_in_the_display_name_is_still_used(
             body="Thank you for applying to Nimbus Labs. We have received your application.",
         ),
     )
-    assert result.application_id is not None
-    company = CompanyRepo(conn).get_by_norm("nimbuslabs")
-    assert company is not None
+    assert result.needs_review is True
+    assert counts(conn) == (0, 0)
+    row = ClassificationRepo(conn).get(result.msg_id)
+    assert row is not None
+    assert row.company == "Nimbus Labs"
+    assert [c.get("name") for c in row.candidates or []] == ["Nimbus Labs"]
 
 
-def test_the_latin_spelling_is_what_the_board_shows(conn: sqlite3.Connection, rs, campaign) -> None:
+def test_the_latin_spelling_is_what_gets_proposed(conn: sqlite3.Connection, rs, campaign) -> None:
+    """A company that writes itself both ways in one mail has told us both; the board reads
+    better in one script, so the Latin spelling leads the proposal and the other follows it."""
     result = run(
         conn,
         rs,
@@ -597,12 +651,103 @@ def test_the_latin_spelling_is_what_the_board_shows(conn: sqlite3.Connection, rs
             language="ja",
         ),
     )
+    row = ClassificationRepo(conn).get(result.msg_id)
+    assert row is not None
+    # "Inc." comes off for the same reason the Japanese legal form does: it is not the name.
+    assert row.company == "Acme"
+    # Both spellings travel to the queue, so confirming one teaches the alias for the other.
+    assert [c.get("name") for c in row.candidates or []] == ["エーシーエムイー", "Acme"]
+
+
+def test_a_seminar_invitation_opens_nothing(
+    conn: sqlite3.Connection, rs, campaign, known, tracked
+) -> None:
+    """Being on a company's event mailing list is not being in its selection process.
+
+    This is where "アクセンチュア 前橋オフィス" came from: two 会社説明会 invitations were enough
+    to put a branch office on the board as if it were an application.
+    """
+    known()  # the company is known; nothing is on the board for it
+    seminar = make_record(
+        "event1",
+        from_addr="acme@snar.jp",
+        from_name="Acme 採用担当",
+        subject="【Acme】会社説明会のご案内",
+        body="会社説明会を開催します。ぜひご参加ください。",
+        language="ja",
+    )
+    result = run(conn, rs, campaign, seminar)
+    assert result.category == EmailCategory.EVENT
+    assert counts(conn) == (0, 0)
+    # Not even a question for the user: there is nothing to decide about a mailing list.
+    assert result.needs_review is False
+    assert ClassificationRepo(conn).count_needs_review() == 0
+
+    # Once the user has this company on the board, the same invitation is worth a timeline entry.
+    application = tracked()
+    again = run(conn, rs, campaign, make_record("event2", **_same_as(seminar)))
+    assert again.application_id == application.application_id
+    assert again.created_event is True
+
+
+def _same_as(record) -> dict:
+    """The same mail arriving a second time, as a new message."""
+    return {
+        "from_addr": record.from_addr,
+        "from_name": record.from_name,
+        "subject": record.subject,
+        "body": record.body_text,
+        "language": record.language,
+        "day": 1,
+    }
+
+
+def test_an_unknown_company_writes_nothing_at_all(conn: sqlite3.Connection, rs, campaign) -> None:
+    """Decision D39: the name on a board row is the one judgement the rules may not make."""
+    result = run(
+        conn,
+        rs,
+        campaign,
+        make_record(
+            "unknown1",
+            from_addr="acme@snar.jp",
+            from_name="Acme 採用担当",
+            subject="【Acme】エントリー受付完了のお知らせ",
+            body="エントリーを受け付けました。",
+            language="ja",
+        ),
+    )
+    assert counts(conn) == (0, 0)
+    assert conn.execute("SELECT COUNT(*) FROM company").fetchone()[0] == 0
+    assert result.needs_review is True
+    row = ClassificationRepo(conn).get(result.msg_id)
+    assert row is not None and row.review_reason is ReviewReason.UNKNOWN_COMPANY
+    assert [c.get("name") for c in row.candidates or []] == ["Acme"]
+
+
+def test_a_confirmed_company_takes_the_rest_of_its_mail(
+    conn: sqlite3.Connection, rs, campaign, tracked
+) -> None:
+    """The point of the one confirmation: afterwards the alias does the work."""
+    application = tracked("Acme Inc.")
+    company_id = application.company_id
+    pipeline.learn_aliases(conn, company_id=company_id, rs=rs, names=["エーシーエムイー"])
+    result = run(
+        conn,
+        rs,
+        campaign,
+        make_record(
+            "latin2",
+            from_addr="recruit@acme.example",
+            from_name="エーシーエムイー株式会社",
+            subject="一次面接のご案内",
+            body="日時: 9月20日 14:00",
+            language="ja",
+        ),
+    )
     assert result.application_id is not None
     app = ApplicationRepo(conn).get(result.application_id)
-    assert app is not None
-    company = CompanyRepo(conn).get(app.company_id)
-    assert company is not None and company.name == "Acme Inc."
-    # The spelling that lost is kept as an alias, so the next mail resolves either way.
+    assert app is not None and app.company_id == company_id
     assert CompanyRepo(conn).find_alias(AliasKind.NAME, "エーシーエムイー") is not None
 
 
@@ -643,8 +788,14 @@ def test_the_snippet_is_read_when_no_body_was_fetched(
     assert result.category == EmailCategory.APPLICATION_ACK
 
 
-def test_a_named_company_below_the_bar_says_so(conn: sqlite3.Connection, rs, campaign) -> None:
-    """ "Unknown company" on a mail that prints the company in its subject reads like a bug."""
+def test_a_name_in_the_subject_reaches_the_queue_without_its_legal_form(
+    conn: sqlite3.Connection, rs, campaign
+) -> None:
+    """The subject-borne name used to go to the board exactly as written, legal form included.
+
+    Cleaning only ran on the display name, which is why a board row could read "Sansan株式会社"
+    while the same company's other mail resolved to the bare name.
+    """
     record = make_record(
         "lowconf1",
         from_addr="mbox-1@em.talentio.com",
@@ -655,9 +806,8 @@ def test_a_named_company_below_the_bar_says_so(conn: sqlite3.Connection, rs, cam
     )
     result = run(conn, rs, campaign, record)
     row = ClassificationRepo(conn).get(result.msg_id)
-    assert row is not None and row.company is not None
-    if row.application_id is None:
-        assert row.review_reason is not ReviewReason.UNKNOWN_COMPANY
+    assert row is not None and row.company == "Acme"
+    assert all("株式会社" not in (c.get("name") or "") for c in row.candidates or [])
 
 
 def test_mail_the_user_sent_is_ignored(conn: sqlite3.Connection, rs, campaign) -> None:
@@ -707,8 +857,11 @@ def test_create_company_refuses_an_empty_key(conn: sqlite3.Connection, rs) -> No
         pipeline.create_company(conn, rs=rs, name="株式会社")
 
 
-def test_a_broken_message_does_not_stop_the_run(conn: sqlite3.Connection, rs, campaign) -> None:
+def test_a_broken_message_does_not_stop_the_run(
+    conn: sqlite3.Connection, rs, campaign, tracked
+) -> None:
     """A per-message failure rolls back that message alone; the caller counts it and moves on."""
+    tracked()
     good = make_record(
         "ok1",
         from_addr="acme@snar.jp",
@@ -719,7 +872,7 @@ def test_a_broken_message_does_not_stop_the_run(conn: sqlite3.Connection, rs, ca
     )
     run(conn, rs, campaign, good)
     before = counts(conn)
-    broken = store(
+    stored = store(
         conn,
         make_record(
             "broken1",
@@ -732,13 +885,11 @@ def test_a_broken_message_does_not_stop_the_run(conn: sqlite3.Connection, rs, ca
             language="ja",
         ),
     )
+    # A message that is not in email_message: the classification row's foreign key fails, which
+    # stands in for any mid-transaction failure a real mailbox can produce.
+    broken = stored.model_copy(update={"msg_id": 9999})
     with pytest.raises(sqlite3.IntegrityError):
-        pipeline.process_message(
-            conn,
-            rs=rs,
-            message=broken,
-            campaign=campaign.model_copy(update={"campaign_id": 9999}),  # violates the FK
-        )
+        pipeline.process_message(conn, rs=rs, message=broken, campaign=campaign)
     assert counts(conn) == before
 
 
@@ -749,8 +900,9 @@ def test_follow_up_window_and_ghosting_stay_independent() -> None:
 
 
 def test_event_summary_is_truncated_to_the_column_limit(
-    conn: sqlite3.Connection, rs, campaign
+    conn: sqlite3.Connection, rs, campaign, tracked
 ) -> None:
+    tracked()
     long_subject = "一次面接のご案内 " + ("x" * 300)
     record = make_record(
         "long1",
@@ -767,7 +919,10 @@ def test_event_summary_is_truncated_to_the_column_limit(
     assert len(event.summary) <= pipeline.SUMMARY_MAX
 
 
-def test_event_source_ref_carries_the_gmail_id(conn: sqlite3.Connection, rs, campaign) -> None:
+def test_event_source_ref_carries_the_gmail_id(
+    conn: sqlite3.Connection, rs, campaign, tracked
+) -> None:
+    tracked()
     record = make_record(
         "ref1",
         from_addr="acme@snar.jp",

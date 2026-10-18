@@ -66,6 +66,7 @@ def decide(msg_id: int, body: VerdictIn, conn: Conn, request: Request) -> Review
                 rs=rs,
                 campaign=campaign,
                 review_threshold=settings.review_threshold,
+                company_name=body.company_name,
             )
         elif body.verdict == VERDICT_CORRECT:
             review_service.correct(
@@ -86,6 +87,17 @@ def decide(msg_id: int, body: VerdictIn, conn: Conn, request: Request) -> Review
         raise error(422, "target_required") from e
     except review_service.ReviewItemMissing as e:
         raise error(404, "not_found") from e
+
+    if body.verdict != VERDICT_IGNORE:
+        # The verdict taught the resolver a company; the rest of that company's mail can settle
+        # itself now. Ignoring one message teaches nothing, so it skips this.
+        review_service.settle_pending(
+            conn,
+            rs=rs,
+            campaign=campaign,
+            review_threshold=settings.review_threshold,
+            own=gmail_sync.own_addresses(conn),
+        )
     return ReviewCountOut(count=review_service.count_pending(conn))
 
 

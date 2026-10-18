@@ -114,12 +114,19 @@ def test_reclassify_makes_no_gmail_call(
     assert len(svc.get_calls) + len(svc.list_calls) == calls_before
 
 
-def test_reset_auto_asks_before_deleting_and_then_rebuilds(
+def test_reset_auto_asks_before_deleting(
     runner: CliRunner, db, seeded, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The sweep for rows an older, looser pass created. It asks first, and it never calls Gmail."""
     svc = fake_service(ats_message("m1", "Thank you for applying to Acme", "Thanks for applying."))
     monkeypatch.setattr(cli.gmail_sync, "get_service", lambda store, account: svc)
     assert runner.invoke(cli.app, ["sync"]).exit_code == 0
+    db.execute("INSERT INTO company(name, name_norm) VALUES ('Acme', 'acme')")
+    db.execute(
+        "INSERT INTO application(campaign_id, company_id, track, role_norm, origin)"
+        " SELECT 1, company_id, 'newgrad', '', 'auto' FROM company WHERE name_norm = 'acme'"
+    )
+    db.commit()
 
     declined = runner.invoke(cli.app, ["sync", "--reset-auto"], input="n\n")
     assert declined.exit_code == 1
@@ -130,7 +137,8 @@ def test_reset_auto_asks_before_deleting_and_then_rebuilds(
     result = runner.invoke(cli.app, ["sync", "--reset-auto", "--yes"])
     assert result.exit_code == 0, result.output
     assert "classified 1" in result.output
-    assert db.execute("SELECT COUNT(*) FROM application").fetchone()[0] == 1
+    # Nothing is rebuilt: naming a company is the user's call, so the mail waits in the queue.
+    assert db.execute("SELECT COUNT(*) FROM application").fetchone()[0] == 0
 
 
 def _no_gmail(store: Any, account: Any) -> Any:  # pragma: no cover - must never run

@@ -58,12 +58,20 @@ from jobpilot.store.repo import (
 _TRIGGER_RE = re.compile(r"CREATE TRIGGER.*?END;", re.S)
 
 
-def _init_sql() -> str:
-    return next(s for v, _, s in list_migrations(default_migrations_dir()) if v == 1)
+def _schema_sql(conn: sqlite3.Connection) -> str:
+    """The schema as it ends up after every migration, not as 0001 wrote it.
+
+    A table rebuilt by a later migration (SQLite's only way to change a CHECK) keeps its final
+    definition here, under a quoted name, which is why _table_block accepts the quotes.
+    """
+    rows = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND sql IS NOT NULL"
+    ).fetchall()
+    return "\n".join(f"{r[0]};" for r in rows)
 
 
 def _table_block(sql: str, table: str) -> str:
-    m = re.search(rf"CREATE TABLE {table} \((.*?)\n\);", sql, re.S)
+    m = re.search(rf'CREATE TABLE "?{table}"? \((.*?)\n\);', sql, re.S)
     assert m is not None, table
     return m.group(1)
 
@@ -108,7 +116,11 @@ def test_migration_files_have_no_transaction_control_or_seed_rows() -> None:
     for _, name, sql in list_migrations(default_migrations_dir()):
         body = _TRIGGER_RE.sub("", sql)  # trigger bodies legitimately contain INSERT
         assert not re.search(r"^\s*(BEGIN|COMMIT)\b", body, re.I | re.M), name
-        assert not re.search(r"^\s*INSERT\b", body, re.I | re.M), f"{name}: seed rows forbidden"
+        # D16 forbids seed rows, i.e. literal data a migration invents. Copying a table into its
+        # rebuilt self (INSERT ... SELECT) moves the user's own rows and is how SQLite changes a
+        # CHECK at all, so only the VALUES form is out.
+        for stmt in re.findall(r"^\s*INSERT\b.*?;", body, re.I | re.M | re.S):
+            assert not re.search(r"\bVALUES\b", stmt, re.I), f"{name}: seed rows forbidden"
 
 
 @pytest.mark.parametrize(
@@ -131,8 +143,10 @@ def test_migration_files_have_no_transaction_control_or_seed_rows() -> None:
         ("source_state", "status", SourceHealth),
     ],
 )
-def test_check_lists_match_enums(table: str, column: str, enum: type) -> None:
-    values = _check_values(_init_sql(), table, column)
+def test_check_lists_match_enums(
+    conn: sqlite3.Connection, table: str, column: str, enum: type
+) -> None:
+    values = _check_values(_schema_sql(conn), table, column)
     assert values == {e.value for e in enum}  # type: ignore[attr-defined]
 
 
@@ -141,7 +155,7 @@ def test_connect_readonly_rejects_writes(conn: sqlite3.Connection, tmp_path: Pat
     assert ro.execute("SELECT COUNT(*) FROM campaign").fetchone()[0] == 0
     with pytest.raises(sqlite3.OperationalError):
         ro.execute(
-            "INSERT INTO campaign(name, kind, region_pack) VALUES ('x', 'other', 'global_en')"
+            "INSERT INTO campaign(name, kind, region_pack) VALUES ('x', 'contract', 'global_en')"
         )
     ro.close()
 
@@ -149,11 +163,11 @@ def test_connect_readonly_rejects_writes(conn: sqlite3.Connection, tmp_path: Pat
 def test_savepoint_nesting_rolls_back_only_inner(conn: sqlite3.Connection) -> None:
     with transaction(conn):
         conn.execute(
-            "INSERT INTO campaign(name, kind, region_pack) VALUES ('outer', 'other', 'global_en')"
+            "INSERT INTO campaign(name, kind, region_pack) VALUES ('outer', 'contract', 'global_en')"
         )
         with pytest.raises(RuntimeError), transaction(conn):
             conn.execute(
-                "INSERT INTO campaign(name, kind, region_pack) VALUES ('inner', 'other', 'global_en')"
+                "INSERT INTO campaign(name, kind, region_pack) VALUES ('inner', 'contract', 'global_en')"
             )
             raise RuntimeError("boom")
         assert conn.in_transaction
@@ -167,7 +181,7 @@ def test_savepoint_nesting_rolls_back_only_inner(conn: sqlite3.Connection) -> No
 def _campaign(conn: sqlite3.Connection) -> int:
     return (
         CampaignRepo(conn)
-        .add(CampaignCreate(name="demo", kind=CampaignKind.OTHER, region_pack="global_en"))
+        .add(CampaignCreate(name="demo", kind=CampaignKind.CONTRACT, region_pack="global_en"))
         .campaign_id
     )
 
@@ -187,7 +201,7 @@ def test_repo_campaign_add_list_and_audit(conn: sqlite3.Connection) -> None:
     created = repo.add(
         CampaignCreate(
             name="demo",
-            kind=CampaignKind.OTHER,
+            kind=CampaignKind.CONTRACT,
             region_pack="global_en",
             starts_on=date(2030, 1, 1),
             ends_on=date(2030, 12, 31),
@@ -217,7 +231,7 @@ def test_repo_campaign_add_list_and_audit(conn: sqlite3.Connection) -> None:
     assert a["source"] == "cli"
 
     with pytest.raises(sqlite3.IntegrityError):
-        repo.add(CampaignCreate(name="demo", kind=CampaignKind.OTHER, region_pack="global_en"))
+        repo.add(CampaignCreate(name="demo", kind=CampaignKind.CONTRACT, region_pack="global_en"))
     assert repo.count() == 1  # rolled back
 
 
@@ -477,7 +491,7 @@ def test_cli_campaign_add_and_list_json(runner: CliRunner) -> None:
             "--name",
             "demo",
             "--kind",
-            "other",
+            "contract",
             "--region-pack",
             "global_en",
             "--starts",
@@ -495,7 +509,7 @@ def test_cli_campaign_add_and_list_json(runner: CliRunner) -> None:
     rows = json.loads(result.output)
     assert len(rows) == 1
     assert rows[0]["name"] == "demo"
-    assert rows[0]["kind"] == "other"
+    assert rows[0]["kind"] == "contract"
     assert rows[0]["flags"] == {"sample_flag": True, "budget": 3}
 
     result = runner.invoke(app, ["campaign", "list"])
@@ -505,7 +519,7 @@ def test_cli_campaign_add_and_list_json(runner: CliRunner) -> None:
 
 def test_cli_rejects_unknown_region_pack_and_bad_date(runner: CliRunner) -> None:
     result = runner.invoke(
-        app, ["campaign", "add", "--name", "x", "--kind", "other", "--region-pack", "mars"]
+        app, ["campaign", "add", "--name", "x", "--kind", "contract", "--region-pack", "mars"]
     )
     assert result.exit_code != 0
     assert "unknown region pack" in result.output
@@ -518,7 +532,7 @@ def test_cli_rejects_unknown_region_pack_and_bad_date(runner: CliRunner) -> None
             "--name",
             "x",
             "--kind",
-            "other",
+            "contract",
             "--region-pack",
             "global_en",
             "--starts",
@@ -530,7 +544,7 @@ def test_cli_rejects_unknown_region_pack_and_bad_date(runner: CliRunner) -> None
 
 
 def test_cli_duplicate_name_exits_1(runner: CliRunner) -> None:
-    args = ["campaign", "add", "--name", "dup", "--kind", "other", "--region-pack", "global_en"]
+    args = ["campaign", "add", "--name", "dup", "--kind", "contract", "--region-pack", "global_en"]
     assert runner.invoke(app, args).exit_code == 0
     result = runner.invoke(app, args)
     assert result.exit_code == 1
@@ -541,7 +555,7 @@ def test_init_bootstraps_campaign_from_env(
     runner: CliRunner, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setenv("JOBPILOT_CAMPAIGN_NAME", "demo")
-    monkeypatch.setenv("JOBPILOT_CAMPAIGN_KIND", "other")
+    monkeypatch.setenv("JOBPILOT_CAMPAIGN_KIND", "contract")
     monkeypatch.setenv("JOBPILOT_CAMPAIGN_REGION_PACK", "global_en")
     result = runner.invoke(app, ["init"])
     assert result.exit_code == 0, result.output
@@ -558,7 +572,8 @@ def test_init_bootstraps_campaign_from_env(
 def test_doctor_after_init_reports_region_tz(runner: CliRunner) -> None:
     assert (
         runner.invoke(
-            app, ["campaign", "add", "--name", "demo", "--kind", "other", "--region-pack", "japan"]
+            app,
+            ["campaign", "add", "--name", "demo", "--kind", "contract", "--region-pack", "japan"],
         ).exit_code
         == 0
     )

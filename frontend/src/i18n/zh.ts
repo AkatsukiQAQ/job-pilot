@@ -111,14 +111,13 @@ export const zh: Record<Key, string> = {
   'status.rejected': '已落选',
 
   'track.intern': '实习',
-  'track.newgrad': '新卒',
-  'track.midcareer': '中途',
+  'track.newgrad': '应届',
+  'track.midcareer': '社招',
   'track.other': '其他',
 
-  'kind.newgrad': '新卒',
-  'kind.midcareer': '中途 / 转职',
-  'kind.intern': '实习',
-  'kind.other': '其他',
+  'kind.newgrad': '应届 · 实习',
+  'kind.midcareer': '社招 · 跳槽',
+  'kind.contract': '业务外包',
 
   'event.entry': '预报名',
   'event.es_submitted': 'ES 提交',
@@ -146,9 +145,9 @@ export const zh: Record<Key, string> = {
 
   'dashboard.eyebrow': '今天',
   'dashboard.greeting': '{tod}，今天的进展在这里',
-  'dashboard.greeting.intern': '{tod}，先看今天要做的事',
   'dashboard.greeting.newgrad': '{tod}，先看今天要做的事',
   'dashboard.greeting.midcareer': '{tod}，跳槽的事一步一步来',
+  'dashboard.greeting.contract': '{tod}，手上的活一件一件来',
   'time.of_day.morning': '早上好',
   'time.of_day.afternoon': '下午好',
   'time.of_day.evening': '晚上好',
@@ -360,6 +359,7 @@ export const zh: Record<Key, string> = {
   'review.reason.ambiguous_company': '有多家公司都像',
   'review.reason.thread_company_conflict': '同一线程里的公司不一致',
   'review.reason.unknown_company': '认不出公司',
+  'review.reason.no_application': '没有对得上的申请',
   'review.reason.current_employer': '来自现雇主',
   'review.reason.unverified_rule': '命中的规则未核实',
   'review.reason.llm_error': '分类器出错',

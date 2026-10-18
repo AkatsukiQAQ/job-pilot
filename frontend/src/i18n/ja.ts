@@ -115,10 +115,9 @@ export const ja: Record<Key, string> = {
   'track.midcareer': '中途',
   'track.other': 'その他',
 
-  'kind.newgrad': '新卒',
+  'kind.newgrad': '新卒・インターン',
   'kind.midcareer': '中途・転職',
-  'kind.intern': 'インターン',
-  'kind.other': 'その他',
+  'kind.contract': '業務委託',
 
   'event.entry': 'プレエントリー',
   'event.es_submitted': 'ES 提出',
@@ -146,9 +145,9 @@ export const ja: Record<Key, string> = {
 
   'dashboard.eyebrow': '今日',
   'dashboard.greeting': '{tod}、今日の進み具合はこちら',
-  'dashboard.greeting.intern': '{tod}、まずは今日のことから',
   'dashboard.greeting.newgrad': '{tod}、まずは今日のことから',
   'dashboard.greeting.midcareer': '{tod}、転職も一歩ずつ',
+  'dashboard.greeting.contract': '{tod}、案件はひとつずつ',
   'time.of_day.morning': 'おはようございます',
   'time.of_day.afternoon': 'こんにちは',
   'time.of_day.evening': 'こんばんは',
@@ -360,6 +359,7 @@ export const ja: Record<Key, string> = {
   'review.reason.ambiguous_company': '候補企業が複数',
   'review.reason.thread_company_conflict': 'スレッド内で企業が不一致',
   'review.reason.unknown_company': '企業を特定できない',
+  'review.reason.no_application': '対応する応募がない',
   'review.reason.current_employer': '現在の勤務先から',
   'review.reason.unverified_rule': '一致したルールが未確認',
   'review.reason.llm_error': '分類器のエラー',

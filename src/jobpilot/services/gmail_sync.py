@@ -76,7 +76,6 @@ class SyncProgress:
     done: int = 0
     landed: int = 0
     classified: int = 0
-    created_applications: int = 0
     created_events: int = 0
     needs_review: int = 0
     errors: int = 0
@@ -88,7 +87,6 @@ class SyncProgress:
             "done": self.done,
             "landed": self.landed,
             "classified": self.classified,
-            "created_applications": self.created_applications,
             "created_events": self.created_events,
             "needs_review": self.needs_review,
             "errors": self.errors,
@@ -688,7 +686,6 @@ def _classify_pending(
             state.errors += 1
             continue
         state.classified += 1
-        state.created_applications += int(result.created_application)
         state.created_events += int(result.created_event)
         state.needs_review += int(result.needs_review)
         if state.classified % 25 == 0:

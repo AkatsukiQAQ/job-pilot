@@ -54,7 +54,7 @@ def test_derive_ignores_events_without_status() -> None:
 @pytest.fixture
 def application(conn: sqlite3.Connection) -> int:
     campaign = CampaignRepo(conn).add(
-        CampaignCreate(name="demo", kind=CampaignKind.OTHER, region_pack="global_en")
+        CampaignCreate(name="demo", kind=CampaignKind.CONTRACT, region_pack="global_en")
     )
     company = CompanyRepo(conn).add(CompanyCreate(name="Acme", name_norm="acme"))
     app = ApplicationRepo(conn).add(
@@ -228,7 +228,7 @@ def test_update_event_rederives(conn: sqlite3.Connection, application: int) -> N
 
 def test_add_application_dedupes_company_and_natural_key(conn: sqlite3.Connection) -> None:
     campaign = CampaignRepo(conn).add(
-        CampaignCreate(name="demo", kind=CampaignKind.OTHER, region_pack="global_en")
+        CampaignCreate(name="demo", kind=CampaignKind.CONTRACT, region_pack="global_en")
     )
     a, created = manual.add_application(
         conn, campaign_id=campaign.campaign_id, company_name="Acme", track=Track.OTHER, role="SWE"

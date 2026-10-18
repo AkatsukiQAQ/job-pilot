@@ -5,8 +5,9 @@ The module has two halves, the same split ``services/status.py`` uses:
 * ``classify_message`` is pure. Given the compiled rules and a stored message it returns the
   ``EmailClassificationCreate`` the rules imply. That object is the seam a later LLM tier would
   fill (decision D37), so nothing else in the pipeline needs to change when it arrives.
-* ``process_message`` is one transaction: resolve the company, find or create the application,
-  append the event, re-derive the status, store the classification.
+* ``process_message`` is one transaction: resolve the company, find the application the message
+  belongs to, append the event, re-derive the status, store the classification. It never opens
+  an application of its own (decision D40); a message that matches none waits for a human.
 
 Re-running either half over the same message changes nothing: the event's UNIQUE key includes
 the Gmail id, and a message whose classification already carries a human verdict is skipped.
@@ -23,13 +24,14 @@ from jobpilot.classify.rules import RuleSet, SenderHit, UrlHit, match_sender, ma
 from jobpilot.classify.rules import phrase_rule_id as _phrase_rule_id
 from jobpilot.connectors.gmail.parse import get_body_urls
 from jobpilot.domain import (
+    ATTACH_ONLY_CATEGORIES,
     CATEGORY_DEFAULT_EVENT,
     DEFAULT_REVIEW_THRESHOLD,
+    KIND_DEFAULT_TRACK,
     NON_PROCESS_CATEGORIES,
     STATUS_RANK,
     AliasKind,
     Application,
-    ApplicationCreate,
     ApplicationStatus,
     Campaign,
     ClassifyMethod,
@@ -41,7 +43,6 @@ from jobpilot.domain import (
     EventCreate,
     EventSource,
     EventType,
-    Origin,
     ReviewReason,
     Track,
 )
@@ -95,7 +96,6 @@ class ProcessResult:
     category: EmailCategory
     application_id: int | None = None
     event_id: int | None = None
-    created_application: bool = False
     created_event: bool = False
     needs_review: bool = False
     skipped: bool = False
@@ -189,7 +189,11 @@ def _company_names(
     if sender is not None and sender.rule.company:
         return [sender.rule.company]
 
-    subject_name = resolve.company_from_subject(rs, message.subject)
+    # The raw bracket decides whether it is a company at all (a legal form is the proof); the
+    # cleaned form is what gets proposed, so a subject prefix does not reach the board with its
+    # legal form still attached the way the display name never does.
+    subject_raw = resolve.company_from_subject(rs, message.subject)
+    subject_name = resolve.clean_display_name(rs, subject_raw) if subject_raw else None
     if sender is not None and (sender.rule.relay or sender.rule.company_from == "subject"):
         return [subject_name] if subject_name else []
 
@@ -206,16 +210,22 @@ def _company_names(
     out = [n for n in (display,) if n]
     # A bracketed subject prefix is only a company when it says so itself or agrees with the
     # display name: real inboxes put "important", "closing soon" and a seat count in there too.
-    if subject_name and (
-        resolve.has_legal_form(rs, subject_name)
-        or (
-            display
-            and resolve.normalize_company_name(subject_name, rs.suffixes)
-            == resolve.normalize_company_name(display, rs.suffixes)
+    if (
+        subject_name
+        and subject_raw
+        and (
+            resolve.has_legal_form(rs, subject_raw)
+            or (
+                display
+                and resolve.normalize_company_name(subject_name, rs.suffixes)
+                == resolve.normalize_company_name(display, rs.suffixes)
+            )
         )
     ):
         out.append(subject_name)
-    return out
+    # The display name and the subject prefix usually say the same thing; the queue should offer
+    # one chip, not the same word twice.
+    return list(dict.fromkeys(out))
 
 
 def classify_message(
@@ -465,17 +475,23 @@ def process_message(
             return ProcessResult(msg_id=message.msg_id, category=create.category)
 
         employer_domain = _employer_domain(rs, message, create, result)
+        names = _company_names(rs, message, _sender_hit(rs, message))
         resolution = _resolve(conn, rs, create, domain=employer_domain)
-        company_id, blocked_by = _company_id(
-            conn, rs=rs, create=create, resolution=resolution, review_threshold=review_threshold
-        )
+        company_id, blocked_by = _company_id(conn, resolution=resolution)
         if company_id is None:
-            create.needs_review = True
-            create.review_reason = blocked_by
-            create.candidates = resolution.candidates or None
+            # Nothing is written for a company nobody has vouched for yet (decision D39), and
+            # nothing is thrown away either: the message waits in the review queue until a human
+            # says which company it belongs to (decision D40) -- unless it is the kind of mail
+            # that would be noise there anyway (decision D41).
+            create.needs_review = EmailCategory(create.category) not in ATTACH_ONLY_CATEGORIES
+            if create.needs_review:
+                create.review_reason = blocked_by
+                create.candidates = resolution.candidates or [{"name": n} for n in names] or None
             classifications.upsert(create)
             _bump(conn, create.rule_id)
-            return ProcessResult(msg_id=message.msg_id, category=create.category, needs_review=True)
+            return ProcessResult(
+                msg_id=message.msg_id, category=create.category, needs_review=create.needs_review
+            )
 
         outcome = _attach(
             conn,
@@ -495,7 +511,7 @@ def process_message(
                 rs=rs,
                 # Every spelling, not just the one on the board: the next mail may carry the
                 # other one, and an alias is what keeps that from becoming a second company.
-                names=_company_names(rs, message, _sender_hit(rs, message)),
+                names=names,
                 domain=employer_domain,
                 slug=create.company_slug,
             )
@@ -541,39 +557,29 @@ def _resolve(
 
 
 def _company_id(
-    conn: sqlite3.Connection,
-    *,
-    rs: RuleSet,
-    create: EmailClassificationCreate,
-    resolution: resolve.Resolution,
-    review_threshold: float,
+    conn: sqlite3.Connection, *, resolution: resolve.Resolution
 ) -> tuple[int | None, ReviewReason | None]:
-    """The company to attach to, creating it when decision D23 allows.
+    """The company to attach to -- only ever one that already exists (decision D39).
 
-    A new company row is only ever created from a name the message stated. Ambiguity, a current
-    employer, or a message that is not confident enough all return None, which sends it to the
-    review queue with no rows written -- together with the reason it stopped here, because
-    "unknown company" on a mail that prints the company in its subject reads like a bug.
+    Naming an employer is the one judgement the rules are not allowed to make on their own: the
+    name lands in a row that is shown on every board, and nothing afterwards ever revisits it.
+    A guess that becomes "Acme Recruiting Desk" or a recruiter's own name can only be undone by
+    deleting the row. So an unknown company stops here with the reason it stopped, and the queue
+    offers the proposal to a human, whose confirmation is what creates the row.
     """
+    del conn  # kept for symmetry with the other helpers that take the connection
     if resolution.company is not None:
         if resolution.reason is not None:
             return None, resolution.reason
         return resolution.company.company_id, None
-    if resolution.reason is not ReviewReason.UNKNOWN_COMPANY:
-        return None, resolution.reason or ReviewReason.UNKNOWN_COMPANY
-    if not resolution.name_text or not resolution.name_norm:
-        return None, ReviewReason.UNKNOWN_COMPANY
-    if not _may_create(create, review_threshold):
-        # The name is right there; it is the confidence in what the mail means that is short.
-        return None, create.review_reason or ReviewReason.LOW_CONFIDENCE
-    return create_company(conn, rs=rs, name=resolution.name_text), None
+    return None, resolution.reason or ReviewReason.UNKNOWN_COMPANY
 
 
 def _track(campaign: Campaign, result: phrases.PhraseResult) -> Track:
     """A cycle's default track, unless the wording says this is an internship process."""
     if result.track_hint() == Track.INTERN.value:
         return Track.INTERN
-    return Track(campaign.kind.value)
+    return KIND_DEFAULT_TRACK[campaign.kind]
 
 
 def _attach(
@@ -588,7 +594,7 @@ def _attach(
     review_threshold: float,
     source: str,
 ) -> ProcessResult:
-    """Find or create the application, append the event, re-derive the status."""
+    """Attach the message to an application it matches, append the event, re-derive the status."""
     applications = ApplicationRepo(conn)
     emails = EmailRepo(conn)
     track = _track(campaign, result)
@@ -598,7 +604,6 @@ def _attach(
     if thread_id is not None:
         application = applications.get(thread_id)
 
-    created_application = False
     if application is None:
         matches = _matching_applications(conn, campaign.campaign_id, company_id, track)
         if len(matches) == 1:
@@ -610,24 +615,19 @@ def _attach(
                 {"application_id": a.application_id, "role": a.role} for a in matches[:3]
             ]
             return ProcessResult(msg_id=message.msg_id, category=create.category, needs_review=True)
-        elif _may_create(create, review_threshold):
-            application = applications.add(
-                ApplicationCreate(
-                    campaign_id=campaign.campaign_id,
-                    company_id=company_id,
-                    track=track,
-                    role=create.role,
-                    role_norm="",
-                    channel=EventSource.GMAIL.value,
-                    origin=Origin.AUTO,
-                ),
-                actor="system",
-                source=source,
-            )
-            created_application = True
+        elif EmailCategory(create.category) in ATTACH_ONLY_CATEGORIES:
+            # Decision D41: an invitation to a company briefing, a scout mail or a portal stub
+            # from a company with no application is not news. It is kept for search and left
+            # out of the queue, which exists for messages a human can actually settle.
+            return ProcessResult(msg_id=message.msg_id, category=create.category)
         else:
+            # Decision D40: no automatic pass ever opens an application. A mail that matches one
+            # joins it; a mail that matches none waits in the review queue, whatever it says
+            # about itself -- "we received your application" is a claim about a process, not
+            # proof the user started one. The queue is also why nothing is silently dropped.
             create.needs_review = True
-            create.review_reason = create.review_reason or ReviewReason.LOW_CONFIDENCE
+            create.review_reason = ReviewReason.NO_APPLICATION
+            create.candidates = [{"company_id": company_id}]
             return ProcessResult(msg_id=message.msg_id, category=create.category, needs_review=True)
 
     application_id = application.application_id
@@ -658,7 +658,6 @@ def _attach(
         category=create.category,
         application_id=application_id,
         event_id=event_id,
-        created_application=created_application,
         created_event=created_event,
         needs_review=create.needs_review,
     )
@@ -679,19 +678,6 @@ def _matching_applications(
         (campaign_id, company_id, track.value),
     ).fetchall()
     return [Application.from_row(r) for r in rows]
-
-
-def _may_create(create: EmailClassificationCreate, review_threshold: float) -> bool:
-    """Decision D23: confident enough, and the message actually implies a stage.
-
-    "Decided by a verified rule" is already folded into the confidence: classify_message caps an
-    unverified or demoted rule below the review threshold, so clearing it here implies it.
-    """
-    return (
-        create.confidence >= review_threshold
-        and create.event_type is not None
-        and not create.needs_review
-    )
 
 
 def _received_at(message: EmailMessage) -> datetime:

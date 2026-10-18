@@ -19,12 +19,16 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 
 class CampaignKind(StrEnum):
-    """Kind of job-search cycle (campaign.kind)."""
+    """Kind of job-search cycle (campaign.kind).
+
+    Three kinds, because that is how a cycle is actually run: a school-leaver cycle (internships
+    belong to it -- same calendar, same employers, often the same thread), a cycle run from a job
+    one already has, and contract work, which has no selection pipeline worth the name.
+    """
 
     NEWGRAD = "newgrad"
     MIDCAREER = "midcareer"
-    INTERN = "intern"
-    OTHER = "other"
+    CONTRACT = "contract"
 
 
 class Track(StrEnum):
@@ -132,6 +136,7 @@ class ReviewReason(StrEnum):
     AMBIGUOUS_COMPANY = "ambiguous_company"
     THREAD_COMPANY_CONFLICT = "thread_company_conflict"
     UNKNOWN_COMPANY = "unknown_company"
+    NO_APPLICATION = "no_application"
     CURRENT_EMPLOYER = "current_employer"
     UNVERIFIED_RULE = "unverified_rule"
     LLM_ERROR = "llm_error"
@@ -234,10 +239,26 @@ CATEGORY_DEFAULT_EVENT: Final[dict[EmailCategory, EventType | None]] = {
     EmailCategory.OTHER: None,
 }
 
+# Categories that say nothing about being in a selection process. They are worth keeping on a
+# timeline that already exists, but on their own they are not a question for anyone: a seminar
+# invitation, a scout mail and a "we left you a message on the portal" stub are mailing lists,
+# not applications, so with no application to join they are stored and left alone.
+ATTACH_ONLY_CATEGORIES: Final[frozenset[EmailCategory]] = frozenset(
+    {EmailCategory.EVENT, EmailCategory.OUTREACH, EmailCategory.PORTAL_UPDATE}
+)
+
 # Categories that never create applications or events (stored for search only).
 NON_PROCESS_CATEGORIES: Final[frozenset[EmailCategory]] = frozenset(
     {EmailCategory.NEWSLETTER, EmailCategory.SYSTEM, EmailCategory.OTHER, EmailCategory.REMINDER}
 )
+
+# The track a new application starts on when the mail itself says nothing. Contract work has no
+# track of its own -- application.track keeps its Phase 1 values -- so it lands in "other".
+KIND_DEFAULT_TRACK: Final[dict[CampaignKind, Track]] = {
+    CampaignKind.NEWGRAD: Track.NEWGRAD,
+    CampaignKind.MIDCAREER: Track.MIDCAREER,
+    CampaignKind.CONTRACT: Track.OTHER,
+}
 
 # Statuses in which silence from the company is meaningful (follow-up / ghosted checks).
 SILENCE_STATUSES: Final[frozenset[ApplicationStatus]] = frozenset(
@@ -560,9 +581,11 @@ class SourceState(_Row):
 
 
 __all__ = [
+    "ATTACH_ONLY_CATEGORIES",
     "CATEGORY_DEFAULT_EVENT",
     "DEFAULT_REVIEW_THRESHOLD",
     "EVENT_STATUS",
+    "KIND_DEFAULT_TRACK",
     "NON_PROCESS_CATEGORIES",
     "SILENCE_STATUSES",
     "STATUS_RANK",

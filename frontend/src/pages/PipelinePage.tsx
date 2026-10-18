@@ -18,6 +18,7 @@ import { daysAgo, fmtDateTime } from '@/lib/format';
 import { useT } from '@/lib/i18n';
 import { groupOf, STATUS_GROUPS, STATUS_ORDER, type StatusGroup } from '@/lib/status';
 import { useToast } from '@/lib/toast';
+import { KIND_DEFAULT_TRACK } from '@/lib/types';
 import type { ApplicationRow, Track } from '@/lib/types';
 
 const ALL_TRACKS = 'all';
@@ -246,7 +247,7 @@ export function PipelinePage() {
         }
       />
       {adding && current ? (
-        <AddForm campaignId={current.campaign_id} defaultTrack={current.kind} tz={tz} onCancel={() => setAdding(false)} />
+        <AddForm campaignId={current.campaign_id} defaultTrack={KIND_DEFAULT_TRACK[current.kind]} tz={tz} onCancel={() => setAdding(false)} />
       ) : null}
       {apps.isLoading ? <p className="text-sm text-ink-500">{t('common.loading')}</p> : null}
       {apps.isError ? (

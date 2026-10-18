@@ -360,30 +360,38 @@ def test_full_resync_lists_from_the_cycle_start(
     assert refreshed is not None and refreshed.history_id == "500"
 
 
-def test_full_resync_rebuilds_an_application_the_user_deleted(
+def test_full_resync_re_reads_a_message_whose_application_was_deleted(
     conn, settings: Settings, account, rs, campaign
 ) -> None:
-    """email_classification survives the delete, so "unclassified" would never pick it up."""
+    """A deleted row does not come back by itself, and the mail is not lost either.
+
+    The classification row survives the delete, so the incremental pass would skip the message
+    for good. A full re-sync re-reads it -- and since no automatic pass may open an application
+    (decision D40), what it produces is a queue item, not a row on the board.
+    """
+    mine = manual.add_application(
+        conn, campaign_id=campaign.campaign_id, company_name="Acme", track=Track.NEWGRAD
+    )[0]
     svc = service(
         [ats_message("m1", subject="Thank you for applying to Acme", body="Thanks for applying.")]
     )
     sync(conn, settings, account, svc, rs, campaign)
-    created = conn.execute("SELECT application_id FROM application").fetchone()
-    assert created is not None
-    manual.delete_application(conn, application_id=int(created["application_id"]))
+    assert conn.execute("SELECT COUNT(*) FROM application_event").fetchone()[0] == 1
+
+    manual.delete_application(conn, application_id=mine.application_id)
     assert conn.execute("SELECT COUNT(*) FROM application").fetchone()[0] == 0
 
     stored = EmailAccountRepo(conn).get(account.account_id)
     assert stored is not None
     sync(conn, settings, stored, svc, rs, campaign, full=True)
-    assert conn.execute("SELECT COUNT(*) FROM application").fetchone()[0] == 1
+    assert conn.execute("SELECT COUNT(*) FROM application").fetchone()[0] == 0
+    assert ClassificationRepo(conn).count_needs_review() == 1
 
-    # And running it again changes nothing: the event's source_ref makes the write idempotent.
+    # Running it again changes nothing either: re-reading is idempotent.
     again = EmailAccountRepo(conn).get(account.account_id)
     assert again is not None
     sync(conn, settings, again, svc, rs, campaign, full=True)
-    assert conn.execute("SELECT COUNT(*) FROM application").fetchone()[0] == 1
-    assert conn.execute("SELECT COUNT(*) FROM application_event").fetchone()[0] == 1
+    assert ClassificationRepo(conn).count_needs_review() == 1
 
 
 def test_full_resync_fetches_bodies_the_rules_now_want(
@@ -484,7 +492,11 @@ def test_reclassify_leaves_decided_messages_alone(
 def test_reset_auto_clears_what_the_rules_built_and_keeps_what_the_user_did(
     conn, settings: Settings, account, rs, campaign
 ) -> None:
-    """Rules that read a message differently cannot repair rows an earlier reading wrote."""
+    """What an earlier, looser pass wrote can be swept away; what the user wrote stays.
+
+    Automatic passes no longer create anything (decisions D39/D40), so the rows this clears are
+    the ones left over from when they did -- which is exactly why the command exists.
+    """
     mine = manual.add_application(
         conn, campaign_id=campaign.campaign_id, company_name="Handmade", track=Track.NEWGRAD
     )[0]
@@ -494,11 +506,18 @@ def test_reset_auto_clears_what_the_rules_built_and_keeps_what_the_user_did(
         event_type=EventType.INTERVIEW,
         occurred_at=datetime(2026, 4, 1, tzinfo=UTC),
     )
+    legacy = manual.add_application(
+        conn, campaign_id=campaign.campaign_id, company_name="Acme", track=Track.NEWGRAD
+    )[0]
+    conn.execute(
+        "UPDATE application SET origin = 'auto' WHERE application_id = ?",
+        (legacy.application_id,),
+    )
+    conn.commit()
     svc = service(
         [ats_message("m1", subject="Thank you for applying to Acme", body="Thanks for applying.")]
     )
     sync(conn, settings, account, svc, rs, campaign)
-    assert conn.execute("SELECT COUNT(*) FROM application WHERE origin = 'auto'").fetchone()[0] == 1
 
     counts = gmail_sync.reset_auto(conn)
     assert counts.applications == 1
@@ -506,13 +525,16 @@ def test_reset_auto_clears_what_the_rules_built_and_keeps_what_the_user_did(
     assert ApplicationRepo(conn).get(mine.application_id) is not None
     assert len(EventRepo(conn).list_for(mine.application_id)) == 1
     assert CompanyRepo(conn).get_by_norm("acme") is None
-    # The message itself is untouched, which is what makes the rebuild free.
+    # The message itself is untouched, which is what makes a re-read free.
     assert EmailRepo(conn).get_by_gmail_id(account.account_id, "m1") is not None
 
+    # Re-reading cannot bring the row back: naming a company is the user's call now, so the
+    # message waits in the queue instead.
     gmail_sync.reclassify_account(
         conn, settings=settings, rs=rs, campaign=campaign, account=account
     )
-    assert conn.execute("SELECT COUNT(*) FROM application WHERE origin = 'auto'").fetchone()[0] == 1
+    assert conn.execute("SELECT COUNT(*) FROM application WHERE origin = 'auto'").fetchone()[0] == 0
+    assert ClassificationRepo(conn).count_needs_review() == 1
 
 
 def test_reset_auto_keeps_a_verdict_that_was_about_a_manual_row(

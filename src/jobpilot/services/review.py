@@ -300,6 +300,47 @@ def _target_application(
     return created
 
 
+def settle_pending(
+    conn: sqlite3.Connection,
+    *,
+    rs: RuleSet,
+    campaign: Campaign,
+    review_threshold: float,
+    own: frozenset[str] = frozenset(),
+) -> int:
+    """Re-read every undecided message now that one more company is known.
+
+    Confirming a company is the expensive click, and a mailbox holds a dozen messages from each
+    one. The alias the verdict just learned is enough for all of its siblings to resolve by
+    themselves, so the queue collapses company by company instead of message by message.
+
+    Runs outside the verdict's transaction: ``process_message`` opens its own, and re-reading a
+    hundred stored messages is local work measured in milliseconds. Messages a human has ruled
+    on are skipped there, and the event's source_ref keeps a second pass from writing twice.
+    """
+    settled = 0
+    demoted = pipeline.demoted_rules(conn)
+    for row in ClassificationRepo(conn).list_needs_review(limit=500):
+        message = EmailRepo(conn).get(row.msg_id)
+        if message is None:
+            continue
+        try:
+            outcome = pipeline.process_message(
+                conn,
+                rs=rs,
+                message=message,
+                campaign=campaign,
+                review_threshold=review_threshold,
+                own_addresses=own,
+                demoted=demoted,
+                source=SOURCE,
+            )
+        except Exception:
+            continue  # one unreadable message must not block the rest of the queue
+        settled += int(not outcome.needs_review)
+    return settled
+
+
 def accept(
     conn: sqlite3.Connection,
     msg_id: int,
@@ -307,8 +348,9 @@ def accept(
     rs: RuleSet,
     campaign: Campaign,
     review_threshold: float,
+    company_name: str | None = None,
 ) -> None:
-    """Confirm the classifier's own conclusion."""
+    """Confirm the classifier's own conclusion, optionally under a name the user corrected."""
     with transaction(conn):
         row, message = _pending(conn, msg_id)
         events = EventRepo(conn)
@@ -328,7 +370,7 @@ def accept(
                 campaign=campaign,
                 row=row,
                 application_id=row.application_id,
-                company_name=None,
+                company_name=company_name,
                 track=None,
             )
             application_id = application.application_id

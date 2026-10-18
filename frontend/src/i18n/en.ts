@@ -115,10 +115,9 @@ export const en = {
   'track.midcareer': 'Mid-career',
   'track.other': 'Other',
 
-  'kind.newgrad': 'New graduate',
+  'kind.newgrad': 'New graduate & internships',
   'kind.midcareer': 'Mid-career',
-  'kind.intern': 'Internship',
-  'kind.other': 'Other',
+  'kind.contract': 'Contract work',
 
   'event.entry': 'Entry',
   'event.es_submitted': 'Entry sheet submitted',
@@ -146,9 +145,9 @@ export const en = {
 
   'dashboard.eyebrow': 'Today',
   'dashboard.greeting': '{tod}, here is where things stand',
-  'dashboard.greeting.intern': '{tod}, let’s start with today',
   'dashboard.greeting.newgrad': '{tod}, let’s start with today',
   'dashboard.greeting.midcareer': '{tod}, one step at a time',
+  'dashboard.greeting.contract': '{tod}, one engagement at a time',
   'time.of_day.morning': 'Good morning',
   'time.of_day.afternoon': 'Good afternoon',
   'time.of_day.evening': 'Good evening',
@@ -360,6 +359,7 @@ export const en = {
   'review.reason.ambiguous_company': 'Several companies match',
   'review.reason.thread_company_conflict': 'The thread disagrees about the company',
   'review.reason.unknown_company': 'Company not recognised',
+  'review.reason.no_application': 'No application to attach to',
   'review.reason.current_employer': 'From your current employer',
   'review.reason.unverified_rule': 'The matching rule is not verified',
   'review.reason.llm_error': 'The classifier failed',

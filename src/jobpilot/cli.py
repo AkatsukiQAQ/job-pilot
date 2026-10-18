@@ -492,8 +492,8 @@ def _print_sync(outcomes: list[gmail_sync.SyncOutcome]) -> None:
             continue
         console.print(
             f"{o.email or 'stored mail'}: {o.mode} - stored {p.landed},"
-            f" classified {p.classified}, new applications {p.created_applications},"
-            f" events {p.created_events}, needs review {p.needs_review}, errors {p.errors}"
+            f" classified {p.classified}, events {p.created_events},"
+            f" needs review {p.needs_review}, errors {p.errors}"
         )
     if any(not o.ok for o in outcomes):
         console.print("some mailboxes failed; run `jobpilot auth list` to see their health")

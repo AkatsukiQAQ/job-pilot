@@ -7,7 +7,16 @@ export type Status =
   | 'unsuitable' | 'withdrawn' | 'rejected';
 
 export type Track = 'intern' | 'newgrad' | 'midcareer' | 'other';
-export type Kind = 'newgrad' | 'midcareer' | 'intern' | 'other';
+export type Kind = 'newgrad' | 'midcareer' | 'contract';
+
+/** Which track a new application starts on, by cycle kind. Mirrors domain.KIND_DEFAULT_TRACK.
+ *  A new-grad cycle runs internships alongside new-grad processes, so the kind is a default
+ *  rather than a constraint -- the form lets either be chosen. */
+export const KIND_DEFAULT_TRACK: Record<Kind, Track> = {
+  newgrad: 'newgrad',
+  midcareer: 'midcareer',
+  contract: 'other',
+};
 export type Source = 'gmail' | 'gcal' | 'linkedin_export' | 'chat' | 'manual' | 'import' | 'system';
 export type EventType =
   | 'entry' | 'es_submitted' | 'document_screening' | 'ack' | 'viewed'
@@ -178,7 +187,6 @@ export interface JobProgress {
   done?: number;
   landed?: number;
   classified?: number;
-  created_applications?: number;
   created_events?: number;
   needs_review?: number;
   errors?: number;
@@ -223,7 +231,8 @@ export type EmailCategory =
 
 export type ReviewReason =
   | 'low_confidence' | 'ambiguous_company' | 'thread_company_conflict' | 'unknown_company'
-  | 'current_employer' | 'unverified_rule' | 'llm_error' | 'injection_suspected';
+  | 'no_application' | 'current_employer' | 'unverified_rule' | 'llm_error'
+  | 'injection_suspected';
 
 export interface ReviewCandidate {
   application_id: number;
