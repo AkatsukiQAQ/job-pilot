@@ -25,7 +25,9 @@ from rich.table import Table
 from jobpilot import get_version
 from jobpilot.classify import rules
 from jobpilot.classify import triage as triage_port
+from jobpilot.connectors.gcal import sync as gcal_api
 from jobpilot.connectors.gmail import auth as gmail_auth
+from jobpilot.connectors.gmail import readonly_http as gcal_http
 from jobpilot.connectors.gmail import readonly_http as gmail_http
 from jobpilot.connectors.gmail import sync as gmail_api
 from jobpilot.domain import Campaign, CampaignCreate, CampaignKind, SourceHealth
@@ -37,7 +39,7 @@ from jobpilot.secrets import (
     SecretStore,
     build_secret_store,
 )
-from jobpilot.services import gmail_sync, manual
+from jobpilot.services import gcal_sync, gmail_sync, manual
 from jobpilot.settings import Settings
 from jobpilot.store.db import (
     connect,
@@ -48,6 +50,8 @@ from jobpilot.store.db import (
     transaction,
 )
 from jobpilot.store.repo import (
+    CalendarAccountRepo,
+    CalendarEventRepo,
     CampaignRepo,
     CompanyRepo,
     EmailAccountRepo,
@@ -104,10 +108,15 @@ secrets_app = typer.Typer(
     help="API keys and tokens in the OS-protected secret store.", no_args_is_help=True
 )
 company_app = typer.Typer(help="Companies seen in the tracker.", no_args_is_help=True)
+calendar_app = typer.Typer(
+    help="Google Calendar: a source of its own, authorized and synced separately.",
+    no_args_is_help=True,
+)
 app.add_typer(campaign_app, name="campaign")
 app.add_typer(auth_app, name="auth")
 app.add_typer(secrets_app, name="secrets")
 app.add_typer(company_app, name="company")
+app.add_typer(calendar_app, name="calendar")
 
 
 def _version_callback(value: bool) -> None:
@@ -688,6 +697,147 @@ def auth_list(ctx: typer.Context) -> None:
             a.last_sync_at.isoformat() if a.last_sync_at else "-",
         )
     console.print(table)
+
+
+@calendar_app.command("connect")
+def calendar_connect(
+    ctx: typer.Context,
+    email: Annotated[
+        str | None, typer.Option("--email", help="Google account whose calendar to read.")
+    ] = None,
+    label: Annotated[str | None, typer.Option("--label", help="Optional label.")] = None,
+    no_browser: Annotated[
+        bool, typer.Option("--no-browser", help="Print the URL instead of opening a browser.")
+    ] = False,
+) -> None:
+    """Authorize one calendar. Reuses a mailbox grant that already covers the calendar scope."""
+    app_ctx = _ctx(ctx)
+    s = app_ctx.settings
+    s.ensure_dirs()
+    conn = app_ctx.db()
+    store = app_ctx.secrets()
+
+    if email:
+        existing = gcal_sync.find_reusable_grant(conn, email)
+        if existing is not None and _grant_has_calendar(store, existing):
+            account = gcal_sync.adopt_mailbox_grant(
+                conn, email=email.casefold(), token_ref=existing, label=label
+            )
+            console.print(
+                f"reusing the existing grant for {account.email} as calendar #{account.account_id}"
+            )
+            return
+
+    console.print(
+        f"requesting scopes: {_scope_short_names(gmail_auth.CALENDAR_SCOPES)} (read-only)"
+    )
+    try:
+        creds = gmail_auth.fetch_consent(
+            gmail_auth.get_client_config(s.client_secret_path),
+            login_hint=email,
+            host=s.oauth_loopback_host,
+            timeout_seconds=s.oauth_timeout_seconds,
+            open_browser=not no_browser,
+            scopes=gmail_auth.CALENDAR_SCOPES,
+        )
+    except (gmail_auth.ScopeViolation, gmail_auth.ConsentTimeout) as e:
+        raise _fail(f"token not stored: {e}") from e
+
+    service = gcal_http.get_calendar_service(gcal_http.get_read_only_http(creds))
+    budget = gmail_api.Budget(s.calendar_requests_per_minute)
+    owner = gcal_api.fetch_calendar_identity(service, budget=budget) or (email or "").casefold()
+    if not owner:
+        raise _fail("could not determine which calendar was authorized; pass --email")
+    account = gcal_sync.register_account(conn, store, credentials=creds, email=owner, label=label)
+    console.print(f"authorized calendar {account.email} as #{account.account_id}")
+    console.print("next: `jobpilot calendar sync`")
+
+
+@calendar_app.command("sync")
+def calendar_sync(
+    ctx: typer.Context,
+    email: Annotated[
+        str | None, typer.Option("--email", help="Only this calendar; default is all enabled.")
+    ] = None,
+    full: Annotated[
+        bool,
+        typer.Option("--full", help="Ignore the stored cursor and re-read the whole window."),
+    ] = False,
+) -> None:
+    """Read the calendars and put the interviews they name on the matching applications."""
+    app_ctx = _ctx(ctx)
+    s = app_ctx.settings
+    conn = app_ctx.db()
+    rs, campaign = gmail_sync.load_rule_set(conn, s)
+    accounts = CalendarAccountRepo(conn).list(enabled_only=True)
+    if email:
+        accounts = [a for a in accounts if a.email == email.casefold()]
+    if not accounts:
+        raise _fail("no calendar connected; run `jobpilot calendar connect`")
+    store = app_ctx.secrets()
+    for account in accounts:
+        try:
+            service = gcal_sync.get_service(store, account)
+        except gmail_auth.AuthRequired as e:
+            err.print(f"[red]{account.email}: {e}[/red]")
+            continue
+        outcome = gcal_sync.sync_account(
+            conn,
+            settings=s,
+            account=account,
+            service=service,
+            rs=rs,
+            campaign=campaign,
+            full=full,
+        )
+        p = outcome.progress
+        if not outcome.ok:
+            err.print(
+                f"[red]{account.email}: failed ({outcome.error_detail or outcome.error})[/red]"
+            )
+            continue
+        console.print(
+            f"{account.email}: {outcome.mode} - read {p.landed}, matched {p.matched},"
+            f" events {p.events}, unplaced {p.unmatched}"
+        )
+
+
+@calendar_app.command("unmatched")
+def calendar_unmatched(
+    ctx: typer.Context,
+    limit: Annotated[int, typer.Option("--limit", help="Rows to print.")] = 30,
+) -> None:
+    """Entries no application could be found for. Place them in the web UI, or ignore them."""
+    app_ctx = _ctx(ctx)
+    conn = app_ctx.db()
+    rows = CalendarEventRepo(conn).list_unmatched(limit=limit)
+    if not rows:
+        console.print("nothing waiting")
+        return
+    tz, _ = app_ctx.effective_tz()
+    table = Table(title="calendar entries with no application")
+    for col in ("id", "starts", "title", "organizer", "attendees"):
+        table.add_column(col)
+    for row in rows:
+        table.add_row(
+            str(row.cal_event_id),
+            row.starts_at.astimezone(ZoneInfo(tz)).strftime("%Y-%m-%d %H:%M"),
+            (row.title_public or row.title)[:48],
+            row.organizer_domain or "-",
+            ", ".join(row.attendee_domains) or "-",
+        )
+    console.print(table)
+
+
+def _grant_has_calendar(store: SecretStore, token_ref: str) -> bool:
+    try:
+        creds = gmail_auth.get_credentials(store, token_ref)
+    except gmail_auth.ScopeViolation:
+        return False
+    if creds is None:
+        return False
+    granted = frozenset(creds.granted_scopes or creds.scopes or ())
+    return set(gmail_auth.CALENDAR_SCOPES) <= granted
 
 
 @auth_app.command("forget")

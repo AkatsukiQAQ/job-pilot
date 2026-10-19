@@ -12,7 +12,14 @@ from jobpilot import cli
 from jobpilot.domain import CampaignCreate, CampaignKind, CompanyCreate
 from jobpilot.settings import Settings
 from jobpilot.store.db import connect, run_migrations
-from jobpilot.store.repo import CampaignRepo, CompanyRepo, EmailAccountRepo, EmailRepo
+from jobpilot.store.repo import (
+    CalendarAccountRepo,
+    CampaignRepo,
+    CompanyRepo,
+    EmailAccountRepo,
+    EmailRepo,
+)
+from tests.fakes.gcal import make_event, make_service
 from tests.fakes.gmail import FakeGmailService, make_message
 
 
@@ -218,3 +225,33 @@ def test_company_employer_rejects_an_unknown_name(runner: CliRunner, db) -> None
     result = runner.invoke(cli.app, ["company", "employer", "--set", "Nobody"])
     assert result.exit_code == 1
     assert "no company" in result.output
+
+
+# ---------------------------------------------------------------- calendar commands
+
+
+def test_calendar_sync_without_a_calendar_says_how_to_connect_one(
+    runner: CliRunner, db: sqlite3.Connection
+) -> None:
+    result = runner.invoke(cli.app, ["calendar", "sync"])
+    assert result.exit_code == 1
+    assert "calendar connect" in result.output
+
+
+def test_calendar_sync_reads_the_calendar_and_reports_what_it_placed(
+    runner: CliRunner, db: sqlite3.Connection, seeded, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    CalendarAccountRepo(db).add("me@example.com", token_ref="gcal-test")
+    db.commit()
+    service = make_service([make_event("e1", summary="Interview - Acme")])
+    monkeypatch.setattr(cli.gcal_sync, "get_service", lambda store, account: service)
+
+    result = runner.invoke(cli.app, ["calendar", "sync"])
+    assert result.exit_code == 0, result.output
+    assert "read 1" in result.output
+    # Nothing was placed: no application exists, and the calendar may not create one.
+    assert "matched 0" in result.output
+
+    waiting = runner.invoke(cli.app, ["calendar", "unmatched"])
+    assert waiting.exit_code == 0
+    assert "Interview - Acme" in waiting.output
