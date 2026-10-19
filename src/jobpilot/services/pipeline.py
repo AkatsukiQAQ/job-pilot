@@ -500,12 +500,13 @@ def process_message(
     own_addresses: frozenset[str] = frozenset(),
     demoted: frozenset[str] = frozenset(),
     triage: Triager | None = None,
+    honour_verdicts: bool = True,
     source: str = SOURCE,
 ) -> ProcessResult:
     """Classify one stored message and write what it implies, in a single transaction."""
     classifications = ClassificationRepo(conn)
     existing = classifications.get(message.msg_id)
-    if existing is not None and _still_decided(conn, existing):
+    if existing is not None and honour_verdicts and _still_decided(conn, existing):
         # A human already decided this one; automatic passes never revisit it.
         return ProcessResult(
             msg_id=message.msg_id,

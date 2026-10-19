@@ -434,24 +434,6 @@ def test_full_resync_fetches_bodies_the_rules_now_want(
     assert upgraded is not None and upgraded.raw_format == "full"
 
 
-def test_full_resync_leaves_decided_messages_alone(
-    conn, settings: Settings, account, rs, campaign
-) -> None:
-    svc = service(
-        [ats_message("m1", subject="Thank you for applying to Acme", body="Thanks for applying.")]
-    )
-    sync(conn, settings, account, svc, rs, campaign)
-    stored = EmailRepo(conn).get_by_gmail_id(account.account_id, "m1")
-    assert stored is not None
-    ClassificationRepo(conn).set_verdict(stored.msg_id, "rejected")
-
-    account_now = EmailAccountRepo(conn).get(account.account_id)
-    assert account_now is not None
-    sync(conn, settings, account_now, svc, rs, campaign, full=True)
-    after = ClassificationRepo(conn).get(stored.msg_id)
-    assert after is not None and after.user_verdict == "rejected"
-
-
 # ---------------------------------------------------------------------------- reclassify
 
 
@@ -648,3 +630,30 @@ def test_reset_auto_frees_a_verdict_whose_application_is_gone(
     gmail_sync.reset_auto(conn)
     freed = ClassificationRepo(conn).get(stored.msg_id)
     assert freed is not None and freed.user_verdict is None
+
+
+def test_a_full_resync_asks_again_about_mail_that_was_waved_away(
+    conn, settings: Settings, account, rs, campaign
+) -> None:
+    """Clearing the queue in a bulk sweep must not be a one-way door.
+
+    "Ignore" answers the question the rules asked; pressing re-sync is asking it again, over
+    everything. The incremental button keeps honouring the answer, which is what makes it the
+    cheap one to press.
+    """
+    svc = service(
+        [ats_message("m1", subject="Thank you for applying to Acme", body="Thanks for applying.")]
+    )
+    sync(conn, settings, account, svc, rs, campaign)
+    stored = EmailRepo(conn).get_by_gmail_id(account.account_id, "m1")
+    assert stored is not None
+    ClassificationRepo(conn).set_verdict(stored.msg_id, "rejected")
+
+    account_now = EmailAccountRepo(conn).get(account.account_id)
+    assert account_now is not None
+    sync(conn, settings, account_now, svc, rs, campaign)  # incremental: the answer stands
+    assert ClassificationRepo(conn).get(stored.msg_id).user_verdict == "rejected"  # type: ignore[union-attr]
+
+    sync(conn, settings, account_now, svc, rs, campaign, full=True)
+    after = ClassificationRepo(conn).get(stored.msg_id)
+    assert after is not None and after.user_verdict is None

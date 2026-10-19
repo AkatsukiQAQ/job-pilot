@@ -306,7 +306,7 @@ export const zh: Record<Key, string> = {
   'sources.cancel_waiting': '收起',
   'sources.sync_now': '立即同步',
   'sources.resync': '重新同步',
-  'sources.resync.hint': '「立即同步」从上次的位置往后拉；「重新同步」从周期开始重新读一遍，并补取规则现在需要的正文。两者都不会删除任何东西。',
+  'sources.resync.hint': '「立即同步」从上次的位置往后拉，你裁决过的邮件不再过问；「重新同步」把这个邮箱的全部邮件重看一遍，连你忽略过的也会重新进待复核。两者都不删除申请与事件。',
   'sources.upgrading': '补取正文',
   'sources.reauthorise': '重新授权',
   'sources.disable': '禁用',

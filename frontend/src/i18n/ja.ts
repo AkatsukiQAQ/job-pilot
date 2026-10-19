@@ -306,7 +306,7 @@ export const ja: Record<Key, string> = {
   'sources.cancel_waiting': '閉じる',
   'sources.sync_now': '今すぐ同期',
   'sources.resync': '再同期',
-  'sources.resync.hint': '「今すぐ同期」は前回の続きから。「再同期」はサイクルの最初から読み直し、ルールが必要とする本文を取得します。どちらも削除はしません。',
+  'sources.resync.hint': '「今すぐ同期」は前回の続きから。判断済みのメールには触れません。「再同期」はこのメールボックスの全件を読み直し、無視したものも再び確認待ちに入ります。どちらも選考や履歴は削除しません。',
   'sources.upgrading': '本文を取得中',
   'sources.reauthorise': '再認可',
   'sources.disable': '無効にする',

@@ -272,6 +272,10 @@ def sync_account(
             account_id=account.account_id,
             messages=reread,
             triage=triage,
+            # "Re-sync" means look at all of it again. A verdict is an answer to a question
+            # the rules asked, and this button is the user asking the question afresh -- which
+            # is the only way back for mail that was waved away in a bulk sweep.
+            honour_verdicts=mode != MODE_FULL,
         )
         state.phase = "done"
         report()
@@ -669,6 +673,7 @@ def _classify_pending(
     account_id: int | None = None,
     messages: list[EmailMessage] | None = None,
     triage: Triager | None = None,
+    honour_verdicts: bool = True,
 ) -> None:
     """Run the pipeline over every message that has no classification yet."""
     if campaign is None:
@@ -700,6 +705,7 @@ def _classify_pending(
                 own_addresses=addresses,
                 demoted=demoted,
                 triage=triage,
+                honour_verdicts=honour_verdicts,
             )
         except Exception:
             state.errors += 1

@@ -306,7 +306,7 @@ export const en = {
   'sources.cancel_waiting': 'Hide',
   'sources.sync_now': 'Sync now',
   'sources.resync': 'Re-sync all',
-  'sources.resync.hint': 'Sync now continues from the cursor. Re-sync all re-reads the cycle from its start and fetches bodies the rules now ask for. Neither deletes anything.',
+  'sources.resync.hint': 'Sync now continues from the cursor and leaves decided mail alone. Re-sync all re-reads every message in this mailbox, so even the ones you ignored come back for review. Neither deletes applications or events.',
   'sources.upgrading': 'Fetching bodies',
   'sources.reauthorise': 'Re-authorise',
   'sources.disable': 'Disable',
