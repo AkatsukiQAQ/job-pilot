@@ -4,7 +4,13 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { fetchJson, postJson } from '@/lib/api';
-import type { JobOut, SourceOut } from '@/lib/types';
+import type { CalendarEventOut, JobOut, SourceKind, SourceOut } from '@/lib/types';
+
+/** Routes differ per source kind: a mailbox is `/sources/<id>/...`, a calendar is
+ *  `/sources/calendar/<id>/...`. One helper so every caller gets the same prefix. */
+function sourcePath(kind: SourceKind, accountId: number): string {
+  return kind === 'gcal' ? `/api/sources/calendar/${accountId}` : `/api/sources/${accountId}`;
+}
 
 /** How often a running job is polled. Consent waits on a human; a backfill takes minutes. */
 export const JOB_POLL_MS = 1500;
@@ -65,15 +71,17 @@ export function useStartSync() {
   const refresh = useAfterJob();
   return useMutation({
     mutationFn: ({
+      kind,
       accountId,
       backfillDays,
       full,
     }: {
+      kind: SourceKind;
       accountId: number;
       backfillDays?: number;
       full?: boolean;
     }) =>
-      postJson<JobOut>(`/api/sources/${accountId}/sync`, {
+      postJson<JobOut>(`${sourcePath(kind, accountId)}/sync`, {
         backfill_days: backfillDays ?? null,
         full: full ?? false,
       }),
@@ -84,8 +92,66 @@ export function useStartSync() {
 export function useSetSourceEnabled() {
   const refresh = useAfterJob();
   return useMutation({
-    mutationFn: ({ accountId, enabled }: { accountId: number; enabled: boolean }) =>
-      postJson<SourceOut>(`/api/sources/${accountId}/enabled`, { enabled }),
+    mutationFn: ({
+      kind,
+      accountId,
+      enabled,
+    }: {
+      kind: SourceKind;
+      accountId: number;
+      enabled: boolean;
+    }) => postJson<SourceOut>(`${sourcePath(kind, accountId)}/enabled`, { enabled }),
     onSuccess: refresh,
+  });
+}
+
+/** Connect a calendar. The server reuses a mailbox grant that already covers the calendar
+ *  scope, so this often finishes without a consent screen at all. */
+export function useStartCalendarAuth() {
+  const refresh = useAfterJob();
+  return useMutation({
+    mutationFn: (body: { login_hint?: string | null; label?: string | null }) =>
+      postJson<JobOut>('/api/sources/calendar/auth', body),
+    onSuccess: refresh,
+  });
+}
+
+export function useDisconnectCalendar() {
+  const refresh = useAfterJob();
+  return useMutation({
+    mutationFn: (accountId: number) =>
+      fetchJson<void>(`/api/sources/calendar/${accountId}`, { method: 'DELETE' }),
+    onSuccess: refresh,
+  });
+}
+
+/** Entries no application could be found for. Nothing is guessed here: the user places them. */
+export function useUnmatchedEvents(enabled: boolean) {
+  return useQuery({
+    queryKey: ['calendar', 'unmatched'],
+    queryFn: () => fetchJson<CalendarEventOut[]>('/api/calendar/unmatched'),
+    enabled,
+  });
+}
+
+export function useAssignEvent() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      calEventId,
+      applicationId,
+    }: {
+      calEventId: number;
+      applicationId: number | null;
+    }) =>
+      postJson<CalendarEventOut>(`/api/calendar/${calEventId}/assign`, {
+        application_id: applicationId,
+      }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['calendar'] });
+      void qc.invalidateQueries({ queryKey: ['sources'] });
+      void qc.invalidateQueries({ queryKey: ['applications'] });
+      void qc.invalidateQueries({ queryKey: ['application'] });
+    },
   });
 }

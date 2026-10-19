@@ -1,6 +1,6 @@
 // The Sources tab: one row per mailbox, plus the in-app Google authorisation flow.
 // Nothing here polls Gmail on its own; a mailbox only moves when the user presses a button.
-import { CalendarDays, Mail, Plus, RefreshCw, RotateCcw } from 'lucide-react';
+import { CalendarDays, Mail, Plus, RefreshCw, RotateCcw, Unplug } from 'lucide-react';
 import { useState } from 'react';
 import { Alert } from '@/components/ui/Alert';
 import { Button } from '@/components/ui/Button';
@@ -8,18 +8,24 @@ import { HealthPill } from '@/components/ui/Chips';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { PaperCard } from '@/components/ui/PaperCard';
 import { ProgressBar } from '@/components/ui/ProgressBar';
+import { useApplications } from '@/hooks/useBoard';
 import {
+  useAssignEvent,
+  useDisconnectCalendar,
   useJob,
   useSetSourceEnabled,
   useSources,
   useStartAuth,
+  useStartCalendarAuth,
   useStartSync,
+  useUnmatchedEvents,
 } from '@/hooks/useSources';
+import { useCampaign } from '@/lib/campaign';
 import { apiMessage } from '@/lib/api';
 import { fmtDate } from '@/lib/format';
 import { useT } from '@/lib/i18n';
 import { useToast } from '@/lib/toast';
-import type { JobOut, SourceOut } from '@/lib/types';
+import type { JobOut, SourceKind, SourceOut } from '@/lib/types';
 
 /** Which job is being watched: the one the server reports, or one this tab just started. */
 function useWatchedJob(started: string | null, reported: JobOut | null) {
@@ -28,23 +34,17 @@ function useWatchedJob(started: string | null, reported: JobOut | null) {
   return data ?? reported ?? null;
 }
 
-/** What this mailbox feeds, as a chip each. One consent grants both read-only scopes, so the
- *  calendar chip is shown greyed out rather than hidden: it says what was authorised and what
- *  is not wired up yet. lucide has no brand marks, and inventing a Google logo is worse than
- *  an envelope plus the word. */
-function KindChips() {
+/** What this source is. One chip, not two: a mailbox and a calendar are separate sources now,
+ *  authorised and synced on their own. lucide has no brand marks, and inventing a Google logo
+ *  is worse than an envelope plus the word. */
+function KindChip({ kind }: { kind: SourceKind }) {
   const { t } = useT();
-  const base = 'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold';
+  const base =
+    'inline-flex items-center gap-1 rounded-full bg-cream-200 px-2 py-0.5 text-[10px] font-semibold text-ink-700';
   return (
-    <span className="flex items-center gap-1">
-      <span className={`${base} bg-cream-200 text-ink-700`}>
-        <Mail size={11} />
-        {t('source.kind.gmail')}
-      </span>
-      <span className={`${base} text-ink-400`} title={t('source.kind.calendar.soon')}>
-        <CalendarDays size={11} />
-        {t('source.kind.calendar')}
-      </span>
+    <span className={base}>
+      {kind === 'gcal' ? <CalendarDays size={11} /> : <Mail size={11} />}
+      {t(kind === 'gcal' ? 'source.kind.calendar' : 'source.kind.gmail')}
     </span>
   );
 }
@@ -111,14 +111,18 @@ function SourceRow({
   const toast = useToast();
   const sync = useStartSync();
   const auth = useStartAuth();
+  const calendarAuth = useStartCalendarAuth();
+  const disconnect = useDisconnectCalendar();
   const setEnabled = useSetSourceEnabled();
   const job = useWatchedJob(startedJobId, source.job);
   const busy = job?.status === 'running';
+  const isCalendar = source.kind === 'gcal';
+  const [showUnmatched, setShowUnmatched] = useState(false);
 
   return (
     <div className="flex flex-col gap-2 border-t border-cream-300 py-3 first:border-t-0">
       <div className="flex flex-wrap items-center gap-3">
-        <KindChips />
+        <KindChip kind={source.kind} />
         <span className="text-sm font-semibold text-ink-900 [overflow-wrap:anywhere]">
           {source.email}
         </span>
@@ -134,7 +138,8 @@ function SourceRow({
             </span>
           </span>
           <span>
-            {t('sources.messages')}: <span className="font-mono">{source.message_count}</span>
+            {t(isCalendar ? 'sources.entries' : 'sources.messages')}:{' '}
+            <span className="font-mono">{source.message_count}</span>
           </span>
         </span>
       </div>
@@ -147,7 +152,7 @@ function SourceRow({
           disabled={busy || !source.enabled || sync.isPending}
           onClick={() =>
             sync.mutate(
-              { accountId: source.account_id },
+              { kind: source.kind, accountId: source.account_id },
               { onSuccess: (started) => onStarted(started.job_id) },
             )
           }
@@ -161,7 +166,7 @@ function SourceRow({
           disabled={busy || !source.enabled || sync.isPending}
           onClick={() =>
             sync.mutate(
-              { accountId: source.account_id, full: true },
+              { kind: source.kind, accountId: source.account_id, full: true },
               { onSuccess: (started) => onStarted(started.job_id) },
             )
           }
@@ -171,9 +176,9 @@ function SourceRow({
         <Button
           size="sm"
           variant="ghost"
-          disabled={busy || auth.isPending}
+          disabled={busy || auth.isPending || calendarAuth.isPending}
           onClick={() =>
-            auth.mutate(
+            (isCalendar ? calendarAuth : auth).mutate(
               { login_hint: source.email },
               { onSuccess: (started) => onStarted(started.job_id) },
             )
@@ -187,7 +192,7 @@ function SourceRow({
           disabled={busy || setEnabled.isPending}
           onClick={() =>
             setEnabled.mutate(
-              { accountId: source.account_id, enabled: !source.enabled },
+              { kind: source.kind, accountId: source.account_id, enabled: !source.enabled },
               {
                 onSuccess: () =>
                   toast.show(t(source.enabled ? 'sources.disable' : 'sources.enable')),
@@ -197,14 +202,92 @@ function SourceRow({
         >
           {source.enabled ? t('sources.disable') : t('sources.enable')}
         </Button>
+        {isCalendar ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            leadingIcon={<Unplug size={13} />}
+            disabled={busy || disconnect.isPending}
+            onClick={() => {
+              if (window.confirm(t('sources.disconnect.confirm'))) {
+                disconnect.mutate(source.account_id);
+              }
+            }}
+          >
+            {t('sources.disconnect')}
+          </Button>
+        ) : null}
       </div>
 
-      <p className="text-[11px] text-ink-500">{t('sources.resync.hint')}</p>
+      <p className="text-[11px] text-ink-500">
+        {t(isCalendar ? 'sources.calendar.hint' : 'sources.resync.hint')}
+      </p>
+
+      {isCalendar && source.unmatched_count > 0 ? (
+        <button
+          type="button"
+          className="self-start text-[11px] font-semibold text-ink-700 underline"
+          onClick={() => setShowUnmatched((open) => !open)}
+        >
+          {t('sources.unmatched', { count: source.unmatched_count })}
+        </button>
+      ) : null}
+      {isCalendar && showUnmatched ? <UnmatchedList tz={tz} /> : null}
 
       {job ? <JobLine job={job} /> : null}
       {sync.isError ? <Alert tone="error">{apiMessage(t, sync.error)}</Alert> : null}
       {auth.isError ? <Alert tone="error">{apiMessage(t, auth.error)}</Alert> : null}
+      {calendarAuth.isError ? (
+        <Alert tone="error">{apiMessage(t, calendarAuth.error)}</Alert>
+      ) : null}
+      {disconnect.isError ? <Alert tone="error">{apiMessage(t, disconnect.error)}</Alert> : null}
       {setEnabled.isError ? <Alert tone="error">{apiMessage(t, setEnabled.error)}</Alert> : null}
+    </div>
+  );
+}
+
+/** Calendar entries nothing could be placed automatically. The dropdown is the only way they
+ *  ever reach a timeline: the rules may not name a company, so the user does (D39). */
+function UnmatchedList({ tz }: { tz: string }) {
+  const { t, lang } = useT();
+  const { current } = useCampaign();
+  const { data: events } = useUnmatchedEvents(true);
+  const { data: applications } = useApplications(current?.campaign_id ?? null);
+  const assign = useAssignEvent();
+
+  if (!events?.length) return <p className="text-[11px] text-ink-500">{t('sources.none')}</p>;
+  return (
+    <div className="flex flex-col gap-1 rounded-lg bg-cream-100 p-2">
+      {events.map((event) => (
+        <div key={event.cal_event_id} className="flex flex-wrap items-center gap-2 text-[11px]">
+          <span className="font-mono text-ink-500">{fmtDate(event.starts_at, tz, lang)}</span>
+          <span className="text-ink-900 [overflow-wrap:anywhere]">{event.title}</span>
+          {event.organizer_domain ? (
+            <span className="font-mono text-ink-400">{event.organizer_domain}</span>
+          ) : null}
+          <select
+            className="ml-auto rounded border border-cream-300 bg-white px-1 py-0.5 text-[11px]"
+            defaultValue=""
+            disabled={assign.isPending}
+            onChange={(e) =>
+              e.target.value &&
+              assign.mutate({
+                calEventId: event.cal_event_id,
+                applicationId: Number(e.target.value),
+              })
+            }
+          >
+            <option value="">{t('sources.assign')}</option>
+            {(applications ?? []).map((application) => (
+              <option key={application.application_id} value={application.application_id}>
+                {application.company}
+                {application.role ? ` · ${application.role}` : ''}
+              </option>
+            ))}
+          </select>
+        </div>
+      ))}
+      {assign.isError ? <Alert tone="error">{apiMessage(t, assign.error)}</Alert> : null}
     </div>
   );
 }
@@ -213,7 +296,9 @@ export function SourcesPanel({ tz }: { tz: string }) {
   const { t } = useT();
   const { data, isLoading, error } = useSources();
   const auth = useStartAuth();
-  const [startedByAccount, setStartedByAccount] = useState<Record<number, string>>({});
+  const calendarAuth = useStartCalendarAuth();
+  const mailboxes = (data ?? []).filter((s) => s.kind === 'gmail');
+  const [startedByAccount, setStartedByAccount] = useState<Record<string, string>>({});
   const [pendingAuth, setPendingAuth] = useState<string | null>(null);
   const pendingJob = useWatchedJob(pendingAuth, null);
 
@@ -225,16 +310,31 @@ export function SourcesPanel({ tz }: { tz: string }) {
   if (error) return <Alert tone="error">{apiMessage(t, error)}</Alert>;
 
   const sources = data ?? [];
+  // Two buttons, because they are two grants (D47): adding a mailbox asks for gmail.readonly,
+  // connecting a calendar for calendar.events.readonly, and neither implies the other.
   const addButton = (
-    <Button
-      leadingIcon={<Plus size={14} />}
-      disabled={auth.isPending || pendingAuth !== null}
-      onClick={() =>
-        auth.mutate({}, { onSuccess: (started) => setPendingAuth(started.job_id) })
-      }
-    >
-      {t('sources.add')}
-    </Button>
+    <span className="flex flex-wrap gap-2">
+      <Button
+        leadingIcon={<Plus size={14} />}
+        disabled={auth.isPending || pendingAuth !== null}
+        onClick={() => auth.mutate({}, { onSuccess: (started) => setPendingAuth(started.job_id) })}
+      >
+        {t('sources.add')}
+      </Button>
+      <Button
+        variant="outline"
+        leadingIcon={<CalendarDays size={14} />}
+        disabled={calendarAuth.isPending || pendingAuth !== null}
+        onClick={() =>
+          calendarAuth.mutate(
+            { login_hint: mailboxes[0]?.email ?? null },
+            { onSuccess: (started) => setPendingAuth(started.job_id) },
+          )
+        }
+      >
+        {t('sources.add.calendar')}
+      </Button>
+    </span>
   );
 
   if (!isLoading && sources.length === 0 && !pendingAuth) {
@@ -260,12 +360,12 @@ export function SourcesPanel({ tz }: { tz: string }) {
         <p className="mb-2 text-[11px] text-ink-500">{t('sources.no_poller')}</p>
         {sources.map((source) => (
           <SourceRow
-            key={source.account_id}
+            key={source.source}
             source={source}
             tz={tz}
-            startedJobId={startedByAccount[source.account_id] ?? null}
+            startedJobId={startedByAccount[source.source] ?? null}
             onStarted={(jobId) =>
-              setStartedByAccount((prev) => ({ ...prev, [source.account_id]: jobId }))
+              setStartedByAccount((prev) => ({ ...prev, [source.source]: jobId }))
             }
           />
         ))}
@@ -278,6 +378,9 @@ export function SourcesPanel({ tz }: { tz: string }) {
           </div>
         ) : null}
         {auth.isError ? <Alert tone="error">{apiMessage(t, auth.error)}</Alert> : null}
+        {calendarAuth.isError ? (
+          <Alert tone="error">{apiMessage(t, calendarAuth.error)}</Alert>
+        ) : null}
       </PaperCard>
       <p className="px-1 font-mono text-[11px] text-ink-500">{t('sources.cli_hint')}</p>
     </div>

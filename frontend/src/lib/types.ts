@@ -200,6 +200,7 @@ export interface JobOut {
   status: JobStatus;
   progress: JobProgress;
   result: Record<string, unknown> | null;
+  source: string | null;
   error: string | null;
   error_code: string | null;
   detail: string | null;
@@ -207,7 +208,12 @@ export interface JobOut {
   finished_at: string | null;
 }
 
+/** A mailbox or a calendar: authorised, synced and switched off one at a time. */
+export type SourceKind = 'gmail' | 'gcal';
+
 export interface SourceOut {
+  kind: SourceKind;
+  source: string; // '<kind>:<account_id>', the key the API and source_state share
   account_id: number;
   email: string;
   label: string | null;
@@ -215,11 +221,25 @@ export interface SourceOut {
   backfill_done: boolean;
   has_cursor: boolean;
   message_count: number;
+  unmatched_count: number; // calendars only
   last_sync_at: string | null;
   health: Health;
   last_error: string | null;
   data_as_of: string | null;
   job: JobOut | null;
+}
+
+export interface CalendarEventOut {
+  cal_event_id: number;
+  account_id: number;
+  title: string;
+  starts_at: string;
+  ends_at: string | null;
+  is_all_day: boolean;
+  organizer_domain: string | null;
+  attendee_domains: string[];
+  application_id: number | null;
+  matched_by: string | null;
 }
 
 // ---------------------------------------------------------------------------- review queue
