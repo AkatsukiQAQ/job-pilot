@@ -64,7 +64,7 @@ def test_phrase_entries_are_valid(pack_name: str) -> None:
     for lang in LANGS:
         for entry in pack.phrase_lists(lang):
             assert entry.category in CATEGORY_VALUES | HELPER_CATEGORIES, entry.category
-            assert entry.scope in {"subject", "body", "any"}
+            assert entry.scope in {"subject", "body", "title", "any"}
             if entry.regex:
                 re.compile(entry.phrase)
             if entry.event_type:

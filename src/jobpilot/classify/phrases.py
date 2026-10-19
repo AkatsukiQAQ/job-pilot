@@ -95,8 +95,9 @@ def normalize(text: str) -> str:
 def score(
     phrases: Sequence[CompiledPhrase],
     *,
-    subject: str,
+    subject: str = "",
     body: str | None = None,
+    title: str | None = None,
     direction: PhraseDirection = "inbound",
 ) -> PhraseResult:
     """Score every category over the subject and (when present) the body.
@@ -105,8 +106,12 @@ def score(
     other -- a company asks you to submit the assignment, you reply that you have -- so a pass
     only considers the entries meant for the side that wrote this message.
     """
-    subject_text = normalize(subject)
-    body_text = normalize(body)[:BODY_SCAN_CHARS] if body else ""
+    slots: tuple[tuple[str, str, float], ...] = (
+        ("subject", normalize(subject), SUBJECT_MULTIPLIER),
+        ("body", normalize(body)[:BODY_SCAN_CHARS] if body else "", 1.0),
+        # A calendar title is as strong a signal as a subject and much less diluted.
+        ("title", normalize(title) if title else "", SUBJECT_MULTIPLIER),
+    )
     result = PhraseResult()
     for compiled in phrases:
         entry = compiled.entry
@@ -114,8 +119,8 @@ def score(
             continue
         total = 0.0
         matched = False
-        for text, multiplier in ((subject_text, SUBJECT_MULTIPLIER), (body_text, 1.0)):
-            if not text or not _in_scope(entry.scope, multiplier):
+        for slot, text, multiplier in slots:
+            if not text or not _in_scope(entry.scope, slot):
                 continue
             hits = min(len(compiled.pattern.findall(text)), MATCH_CAP)
             if hits:
@@ -139,10 +144,5 @@ def _in_direction(entry_direction: str, pass_direction: str) -> bool:
     return "any" in (entry_direction, pass_direction) or entry_direction == pass_direction
 
 
-def _in_scope(scope: str, multiplier: float) -> bool:
-    is_subject = multiplier == SUBJECT_MULTIPLIER
-    if scope == "subject":
-        return is_subject
-    if scope == "body":
-        return not is_subject
-    return True
+def _in_scope(scope: str, slot: str) -> bool:
+    return scope == "any" or scope == slot

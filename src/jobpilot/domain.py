@@ -131,6 +131,23 @@ class ClassifyMethod(StrEnum):
     LLM = "llm"
 
 
+class CalendarEventStatus(StrEnum):
+    """calendar_event.status, mirroring the provider's own three."""
+
+    CONFIRMED = "confirmed"
+    TENTATIVE = "tentative"
+    CANCELLED = "cancelled"
+
+
+class MatchedBy(StrEnum):
+    """How a calendar entry was tied to an application; kept so a wrong tie can be traced."""
+
+    ORGANIZER_DOMAIN = "organizer_domain"
+    ATTENDEE_DOMAIN = "attendee_domain"
+    TITLE_ALIAS = "title_alias"
+    MANUAL = "manual"
+
+
 class ReviewReason(StrEnum):
     LOW_CONFIDENCE = "low_confidence"
     AMBIGUOUS_COMPANY = "ambiguous_company"
@@ -466,6 +483,67 @@ class EmailAccount(_Row):
     last_sync_at: datetime | None = None
 
 
+class CalendarAccount(_Row):
+    """One authorised calendar. Separate from EmailAccount: separate grant, separate cursor."""
+
+    account_id: int
+    email: str
+    label: str | None = None
+    provider: Literal["google"] = "google"
+    token_ref: str
+    calendar_id: str = "primary"
+    sync_token: str | None = None
+    enabled: bool = True
+    created_at: datetime
+    last_sync_at: datetime | None = None
+
+
+class CalendarEventCreate(BaseModel):
+    account_id: int
+    provider_event_id: str
+    ical_uid: str | None = None
+    status: CalendarEventStatus = CalendarEventStatus.CONFIRMED
+    starts_at: datetime
+    ends_at: datetime | None = None
+    is_all_day: bool = False
+    title: str = ""
+    title_public: str = ""
+    organizer_addr: str | None = None
+    organizer_domain: str | None = None
+    attendee_domains: list[str] = Field(default_factory=list)
+    location_public: str | None = None
+
+
+class CalendarEvent(_Row):
+    cal_event_id: int
+    account_id: int
+    provider_event_id: str
+    ical_uid: str | None = None
+    status: CalendarEventStatus
+    starts_at: datetime
+    ends_at: datetime | None = None
+    is_all_day: bool = False
+    title: str = ""
+    title_public: str = ""
+    organizer_addr: str | None = None
+    organizer_domain: str | None = None
+    attendee_domains: list[str] = Field(default_factory=list)
+    location_public: str | None = None
+    application_id: int | None = None
+    matched_by: MatchedBy | None = None
+    event_id: int | None = None
+    updated_at: datetime
+
+    @field_validator("attendee_domains", mode="before")
+    @classmethod
+    def _parse_domains(cls, v: Any) -> Any:
+        return _json_or_default(v, [])
+
+    @classmethod
+    def from_row(cls, row: sqlite3.Row) -> CalendarEvent:
+        return cls.model_validate(dict(row))
+
+
 class EmailMessageCreate(BaseModel):
     account_id: int
     gmail_id: str
@@ -614,6 +692,10 @@ __all__ = [
     "ApplicationCreate",
     "ApplicationEvent",
     "ApplicationStatus",
+    "CalendarAccount",
+    "CalendarEvent",
+    "CalendarEventCreate",
+    "CalendarEventStatus",
     "Campaign",
     "CampaignCreate",
     "CampaignKind",
@@ -631,6 +713,7 @@ __all__ = [
     "EventSource",
     "EventType",
     "Lang",
+    "MatchedBy",
     "Origin",
     "PiiKind",
     "RawFormat",

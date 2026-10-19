@@ -74,7 +74,10 @@ class UrlRule(Sourced):
     gate: bool = True
 
 
-PhraseScope = Literal["subject", "body", "any"]
+# Where a phrase is allowed to match. "title" is a calendar entry's own one-line summary: it
+# is written like a subject but much shorter, so a word too generic for a subject line ("final
+# interview" in a newsletter) is unambiguous there. Entries scoped "any" match everywhere.
+PhraseScope = Literal["subject", "body", "title", "any"]
 # Whose writing a phrase is meant to read. Almost every entry describes what a company says, so
 # that is the default; an entry marked 'outbound' describes what the user themselves writes.
 # Scoring one direction's text with the other's phrases would have the company's "please submit

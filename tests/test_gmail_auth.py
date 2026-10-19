@@ -75,7 +75,9 @@ def _wire_fakes(
         if consent_kwargs is not None:
             consent_kwargs.update(kwargs)
         creds = make_credentials(granted=granted)
-        gmail_auth.get_checked_scopes(creds, require_all=True)
+        gmail_auth.get_checked_scopes(
+            creds, require=kwargs.get("scopes") or gmail_auth.GMAIL_SCOPES
+        )
         return creds
 
     monkeypatch.setattr(gmail_auth, "fetch_consent", fake_consent)
@@ -139,7 +141,8 @@ def test_partial_grant_stores_nothing(
     client_secret: Path,
     tmp_path: Path,
 ) -> None:
-    _wire_fakes(monkeypatch, mailbox="mailbox@example.com", granted=[SCOPES[0]])
+    # The consent screen came back without the one scope this source asked for.
+    _wire_fakes(monkeypatch, mailbox="mailbox@example.com", granted=[SCOPES[1]])
     result = runner.invoke(cli.app, ["auth", "google"])
     assert result.exit_code == 1
     assert "missing scopes" in result.output

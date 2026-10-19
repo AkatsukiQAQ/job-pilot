@@ -12,6 +12,7 @@ import platform
 import re
 import sqlite3
 import sys
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from typing import Annotated, Any
@@ -289,8 +290,8 @@ def secrets_set(
 # ---------------------------------------------------------------------------- auth
 
 
-def _scope_short_names() -> str:
-    return ", ".join(s.rsplit("/", 1)[-1] for s in gmail_auth.REQUESTED_SCOPES)
+def _scope_short_names(scopes: Sequence[str] = gmail_auth.GMAIL_SCOPES) -> str:
+    return ", ".join(s.rsplit("/", 1)[-1] for s in scopes)
 
 
 @auth_app.command("google")
@@ -328,6 +329,7 @@ def auth_google(
             host=s.oauth_loopback_host,
             timeout_seconds=timeout or s.oauth_timeout_seconds,
             open_browser=not no_browser,
+            scopes=gmail_auth.GMAIL_SCOPES,
         )
     except gmail_auth.ScopeViolation as e:
         raise _fail(f"token not stored: {e}") from e

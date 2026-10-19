@@ -884,6 +884,23 @@ def _matching_applications(
     return [Application.from_row(r) for r in rows]
 
 
+def matching_applications(
+    conn: sqlite3.Connection, campaign_id: int, company_id: int
+) -> list[Application]:
+    """Every application for this company, whatever track or role it records.
+
+    For sources that carry no track at all. A calendar entry is one: "Interview - Acme" says
+    when, not whether this is the internship process or the school-leaver one, and guessing a
+    track here would silently miss the row the user actually keeps.
+    """
+    rows = conn.execute(
+        "SELECT * FROM application WHERE campaign_id = ? AND company_id = ? ORDER BY"
+        " application_id",
+        (campaign_id, company_id),
+    ).fetchall()
+    return [Application.from_row(r) for r in rows]
+
+
 def _received_at(message: EmailMessage) -> datetime:
     return datetime.fromtimestamp(message.internal_date_ms / 1000, tz=UTC)
 

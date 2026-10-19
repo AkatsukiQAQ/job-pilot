@@ -766,3 +766,46 @@ items:
     event_type: withdrawn
     verified: false
     source_url: null
+
+  # ---------------------------------------------------------------- calendar titles (scope: title)
+  # カレンダーの件名だけに効く。メール本文・件名には一切かからない。
+  - phrase: '(最終|最終回)面接'
+    category: interview_confirmed
+    weight: 3.0
+    regex: true
+    scope: title
+    event_type: final_interview
+    verified: false
+    source_url: null
+  - phrase: '(一次|二次|三次|[0-9]次|web|オンライン)?面接'
+    category: interview_confirmed
+    weight: 2.5
+    regex: true
+    scope: title
+    event_type: interview
+    verified: false
+    source_url: null
+  - phrase: '(カジュアル|社員|人事)?面談'
+    category: interview_confirmed
+    weight: 2.0
+    regex: true
+    scope: title
+    event_type: casual_interview
+    verified: false
+    source_url: null
+  - phrase: '(コーディング|web|ウェブ)?(テスト|試験|課題)'
+    category: assessment_invite
+    weight: 2.0
+    regex: true
+    scope: title
+    event_type: assessment
+    verified: false
+    source_url: null
+  - phrase: '(内定|オファー)(面談|面接|のご案内)'
+    category: offer
+    weight: 2.5
+    regex: true
+    scope: title
+    event_type: offer_meeting
+    verified: false
+    source_url: null

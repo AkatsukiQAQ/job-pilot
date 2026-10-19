@@ -416,3 +416,48 @@ items:
     event_type: withdrawn
     verified: false
     source_url: null
+
+  # ---------------------------------------------------------------- calendar titles (scope: title)
+  # A calendar entry's summary, never a mail subject. "Interview" alone means nothing useful in
+  # a subject line -- newsletters and job ads are full of it -- but in a calendar it is the
+  # meeting itself, and the meeting is the thing with a time on it.
+  - phrase: '\b(interview|phone screen|screening call)\b'
+    category: interview_confirmed
+    weight: 2.5
+    regex: true
+    scope: title
+    event_type: interview
+    verified: false
+    source_url: null
+  - phrase: '\bfinal (round|interview)\b'
+    category: interview_confirmed
+    weight: 3.0
+    regex: true
+    scope: title
+    event_type: final_interview
+    verified: false
+    source_url: null
+  - phrase: '\b(casual|informal|intro(ductory)?)\s+(chat|call|conversation|meeting)\b'
+    category: interview_confirmed
+    weight: 2.5
+    regex: true
+    scope: title
+    event_type: casual_interview
+    verified: false
+    source_url: null
+  - phrase: '\b(coding|technical|take-?home)\s+(test|challenge|assessment|exercise)\b'
+    category: assessment_invite
+    weight: 2.5
+    regex: true
+    scope: title
+    event_type: assessment
+    verified: false
+    source_url: null
+  - phrase: '\b(offer|salary)\s+(call|discussion|meeting)\b'
+    category: offer
+    weight: 2.5
+    regex: true
+    scope: title
+    event_type: offer_meeting
+    verified: false
+    source_url: null

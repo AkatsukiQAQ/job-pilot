@@ -20,6 +20,9 @@ from jobpilot.domain import (
     ApplicationCreate,
     ApplicationEvent,
     ApplicationStatus,
+    CalendarAccount,
+    CalendarEvent,
+    CalendarEventCreate,
     Campaign,
     CampaignCreate,
     Company,
@@ -31,6 +34,7 @@ from jobpilot.domain import (
     EmailMessageCreate,
     EventCreate,
     EventType,
+    MatchedBy,
     PiiKind,
     SourceHealth,
     SourceState,
@@ -1735,10 +1739,235 @@ class SourceStateRepo:
         return SourceState.from_row(row)
 
 
+class CalendarAccountRepo:
+    """Authorised calendars. A sibling of EmailAccountRepo, not a column on it (D47)."""
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self.conn = conn
+
+    def add(
+        self,
+        email: str,
+        *,
+        token_ref: str,
+        calendar_id: str = "primary",
+        label: str | None = None,
+        actor: Actor = "user",
+        source: str = "cli",
+    ) -> CalendarAccount:
+        with transaction(self.conn):
+            row = self.conn.execute(
+                "INSERT INTO calendar_account(email, label, token_ref, calendar_id)"
+                " VALUES (?, ?, ?, ?)"
+                " ON CONFLICT(email, calendar_id) DO UPDATE SET"
+                "  token_ref = excluded.token_ref, enabled = 1,"
+                "  label = COALESCE(excluded.label, calendar_account.label)"
+                " RETURNING *",
+                (email.casefold(), label, token_ref, calendar_id),
+            ).fetchone()
+            assert row is not None
+            write_audit(
+                self.conn,
+                actor=actor,
+                action="calendar_account.add",
+                table_name="calendar_account",
+                row_id=int(row["account_id"]),
+                before=None,
+                after=row,
+                source=source,
+            )
+        return CalendarAccount.from_row(row)
+
+    def get(self, account_id: int) -> CalendarAccount | None:
+        r = self.conn.execute(
+            "SELECT * FROM calendar_account WHERE account_id = ?", (account_id,)
+        ).fetchone()
+        return CalendarAccount.from_row(r) if r is not None else None
+
+    def get_by_email(self, email: str, *, calendar_id: str = "primary") -> CalendarAccount | None:
+        r = self.conn.execute(
+            "SELECT * FROM calendar_account WHERE email = ? AND calendar_id = ?",
+            (email.casefold(), calendar_id),
+        ).fetchone()
+        return CalendarAccount.from_row(r) if r is not None else None
+
+    def list(self, *, enabled_only: bool = False) -> list[CalendarAccount]:
+        sql = "SELECT * FROM calendar_account"
+        if enabled_only:
+            sql += " WHERE enabled = 1"
+        sql += " ORDER BY account_id"
+        return [CalendarAccount.from_row(r) for r in self.conn.execute(sql)]
+
+    def set_sync_token(
+        self, account_id: int, sync_token: str | None, *, last_sync_at: datetime | None = None
+    ) -> None:
+        with transaction(self.conn):
+            self.conn.execute(
+                "UPDATE calendar_account SET sync_token = ?, last_sync_at = ? WHERE account_id = ?",
+                (sync_token, _now_iso(last_sync_at), account_id),
+            )
+
+    def set_enabled(
+        self, account_id: int, enabled: bool, *, actor: Actor = "user", source: str = "cli"
+    ) -> None:
+        with transaction(self.conn):
+            before = self.conn.execute(
+                "SELECT * FROM calendar_account WHERE account_id = ?", (account_id,)
+            ).fetchone()
+            after = self.conn.execute(
+                "UPDATE calendar_account SET enabled = ? WHERE account_id = ? RETURNING *",
+                (int(enabled), account_id),
+            ).fetchone()
+            if before is None or after is None:
+                return
+            write_audit(
+                self.conn,
+                actor=actor,
+                action="calendar_account.enabled",
+                table_name="calendar_account",
+                row_id=account_id,
+                before=before,
+                after=after,
+                source=source,
+            )
+
+    def delete(self, account_id: int, *, actor: Actor = "user", source: str = "cli") -> bool:
+        """Disconnect one calendar. Its events go with it; the timeline entries they produced
+        stay, because an interview that happened happened whether or not we can still see it."""
+        with transaction(self.conn):
+            before = self.conn.execute(
+                "SELECT * FROM calendar_account WHERE account_id = ?", (account_id,)
+            ).fetchone()
+            if before is None:
+                return False
+            self.conn.execute("DELETE FROM calendar_account WHERE account_id = ?", (account_id,))
+            write_audit(
+                self.conn,
+                actor=actor,
+                action="calendar_account.delete",
+                table_name="calendar_account",
+                row_id=account_id,
+                before=before,
+                after=None,
+                source=source,
+            )
+        return True
+
+
+class CalendarEventRepo:
+    """Every calendar entry we have seen, matched to an application or waiting to be."""
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self.conn = conn
+
+    def upsert(self, new: CalendarEventCreate) -> tuple[int, bool]:
+        """Insert or refresh one entry. Returns (cal_event_id, moved).
+
+        ``moved`` is True when the time or the status changed, which is the caller's signal to
+        redo the timeline entry: a rescheduled interview must not leave the old slot behind.
+        A match a human made is never overwritten here -- only the provider's own fields are.
+        """
+        with transaction(self.conn):
+            before = self.conn.execute(
+                "SELECT starts_at, status FROM calendar_event"
+                " WHERE account_id = ? AND provider_event_id = ?",
+                (new.account_id, new.provider_event_id),
+            ).fetchone()
+            row = self.conn.execute(
+                "INSERT INTO calendar_event(account_id, provider_event_id, ical_uid, status,"
+                " starts_at, ends_at, is_all_day, title, title_public, organizer_addr,"
+                " organizer_domain, attendee_domains, location_public, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                " ON CONFLICT(account_id, provider_event_id) DO UPDATE SET"
+                "  ical_uid = excluded.ical_uid, status = excluded.status,"
+                "  starts_at = excluded.starts_at, ends_at = excluded.ends_at,"
+                "  is_all_day = excluded.is_all_day, title = excluded.title,"
+                "  title_public = excluded.title_public, organizer_addr = excluded.organizer_addr,"
+                "  organizer_domain = excluded.organizer_domain,"
+                "  attendee_domains = excluded.attendee_domains,"
+                "  location_public = excluded.location_public, updated_at = excluded.updated_at"
+                " RETURNING cal_event_id",
+                (
+                    new.account_id,
+                    new.provider_event_id,
+                    new.ical_uid,
+                    new.status.value,
+                    to_iso(new.starts_at),
+                    to_iso(new.ends_at) if new.ends_at is not None else None,
+                    int(new.is_all_day),
+                    new.title,
+                    new.title_public,
+                    new.organizer_addr,
+                    new.organizer_domain,
+                    json.dumps(new.attendee_domains),
+                    new.location_public,
+                    utc_now_iso(),
+                ),
+            ).fetchone()
+            assert row is not None
+            moved = before is not None and (
+                before["starts_at"] != to_iso(new.starts_at) or before["status"] != new.status.value
+            )
+        return int(row["cal_event_id"]), moved
+
+    def get(self, cal_event_id: int) -> CalendarEvent | None:
+        r = self.conn.execute(
+            "SELECT * FROM calendar_event WHERE cal_event_id = ?", (cal_event_id,)
+        ).fetchone()
+        return CalendarEvent.from_row(r) if r is not None else None
+
+    def list_unmatched(
+        self, account_id: int | None = None, *, limit: int = 50
+    ) -> list[CalendarEvent]:
+        """Entries with no application, newest first: the calendar card's own queue."""
+        sql = "SELECT * FROM calendar_event WHERE application_id IS NULL AND status != 'cancelled'"
+        params: list[Any] = []
+        if account_id is not None:
+            sql += " AND account_id = ?"
+            params.append(account_id)
+        sql += " ORDER BY starts_at DESC LIMIT ?"
+        params.append(limit)
+        return [CalendarEvent.from_row(r) for r in self.conn.execute(sql, params)]
+
+    def count_unmatched(self, account_id: int | None = None) -> int:
+        sql = (
+            "SELECT COUNT(*) FROM calendar_event"
+            " WHERE application_id IS NULL AND status != 'cancelled'"
+        )
+        params: list[Any] = []
+        if account_id is not None:
+            sql += " AND account_id = ?"
+            params.append(account_id)
+        return int(self.conn.execute(sql, params).fetchone()[0])
+
+    def set_match(
+        self,
+        cal_event_id: int,
+        *,
+        application_id: int | None,
+        matched_by: MatchedBy | None,
+        event_id: int | None,
+    ) -> None:
+        with transaction(self.conn):
+            self.conn.execute(
+                "UPDATE calendar_event SET application_id = ?, matched_by = ?, event_id = ?,"
+                " updated_at = ? WHERE cal_event_id = ?",
+                (
+                    application_id,
+                    matched_by.value if matched_by is not None else None,
+                    event_id,
+                    utc_now_iso(),
+                    cal_event_id,
+                ),
+            )
+
+
 __all__ = [
     "Actor",
     "ApplicationRepo",
     "AutoUpdate",
+    "CalendarAccountRepo",
+    "CalendarEventRepo",
     "CampaignRepo",
     "ClassificationRepo",
     "CompanyRepo",

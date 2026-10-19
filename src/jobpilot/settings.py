@@ -59,6 +59,11 @@ class Settings(BaseSettings):
     # Gmail categories excluded from backfill/incremental sync (decision D25).
     gmail_skip_categories: str = "promotions,social"
     body_retention_days: int = Field(default=90, ge=1)
+    # calendar (decision D47). Both directions, unlike mail: the interview that matters most
+    # has not happened yet, so the window has to reach forward as well as back.
+    calendar_past_days: int = Field(default=180, ge=1, le=3650)
+    calendar_future_days: int = Field(default=120, ge=1, le=3650)
+    calendar_requests_per_minute: int = Field(default=60, ge=10, le=600)
     llm_body_chars: int = Field(default=4000, ge=500, le=20000)
     review_threshold: float = Field(default=DEFAULT_REVIEW_THRESHOLD, ge=0.0, le=1.0)
 
