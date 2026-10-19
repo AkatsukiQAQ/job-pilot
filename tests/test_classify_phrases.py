@@ -106,3 +106,18 @@ def test_english_and_chinese_load_alongside_japanese(rs) -> None:
     """Every pack loads global_en too, so a trilingual inbox needs no switching."""
     assert score(rs, subject="Interview invitation").scores
     assert score(rs, subject="面试邀请").scores
+
+
+def test_each_direction_only_sees_its_own_phrases(rs) -> None:
+    """The company asks for the assignment, the user reports sending it: two different lines."""
+    company_side = "コーディングテストのご案内"
+    user_side = "課題を提出いたしました"
+    assessment = EmailCategory.ASSESSMENT_INVITE.value
+
+    assert score(rs, subject=company_side).scores.get(assessment)
+    assert not score(rs, subject=user_side).scores.get(assessment)
+
+    outbound = phrases.score(rs.phrases, subject=user_side, direction="outbound")
+    assert outbound.scores.get(assessment)
+    assert assessment in outbound.core_hit
+    assert not phrases.score(rs.phrases, subject=company_side, direction="outbound").scores

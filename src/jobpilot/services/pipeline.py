@@ -15,6 +15,7 @@ the Gmail id, and a message whose classification already carries a human verdict
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -24,7 +25,7 @@ from jobpilot.classify import triage as triage_port
 from jobpilot.classify.rules import RuleSet, SenderHit, UrlHit, match_sender, match_urls
 from jobpilot.classify.rules import phrase_rule_id as _phrase_rule_id
 from jobpilot.classify.triage import Triager, TriageRequest, TriageVerdict
-from jobpilot.connectors.gmail.parse import get_body_urls
+from jobpilot.connectors.gmail.parse import get_address, get_body_urls
 from jobpilot.domain import (
     ATTACH_ONLY_CATEGORIES,
     CATEGORY_DEFAULT_EVENT,
@@ -142,7 +143,12 @@ def needs_full(
     has been fetched; the snippet is the one place a link shows up before that.
     """
     if _is_self_sent(message, own_addresses):
-        return False
+        # Only the user's own job-related replies, and only when the wording is unmistakable:
+        # "I have submitted the assignment" is worth the twenty units, "thanks!" is not.
+        outbound = phrases.score(
+            rs.phrases, subject=message.subject, body=message.snippet, direction="outbound"
+        )
+        return bool(outbound.core_hit)
     sender = _sender_hit(rs, message)
     if sender is not None and sender.rule.gate:
         return True
@@ -252,17 +258,7 @@ def classify_message(
     result = phrases.score(rs.phrases, subject=message.subject, body=_text_body(message))
 
     if _is_self_sent(message, own_addresses):
-        return (
-            EmailClassificationCreate(
-                msg_id=message.msg_id,
-                is_job_related=False,
-                category=EmailCategory.OTHER,
-                confidence=SELF_SENT_CONFIDENCE,
-                method=ClassifyMethod.RULE,
-                language=message.language,
-            ),
-            result,
-        )
+        return _classify_outbound(rs, message, review_threshold=review_threshold)
 
     # A rejection is only a rejection when a core negative phrase fired: the closing courtesy of
     # a Japanese offer letter shares most of its wording with a rejection.
@@ -335,6 +331,59 @@ def classify_message(
             scores=dict(result.scores) or None,
             needs_review=needs_review,
             review_reason=(review_reason or ReviewReason.LOW_CONFIDENCE) if needs_review else None,
+        ),
+        result,
+    )
+
+
+def _classify_outbound(
+    rs: RuleSet, message: EmailMessage, *, review_threshold: float
+) -> tuple[EmailClassificationCreate, phrases.PhraseResult]:
+    """What a message the user sent says about a process they are in.
+
+    Their own reply is often the only trace a stage leaves: the company's scheduling mail may
+    come from an ATS we do not recognise, but "I'll take the first slot" went out from this
+    mailbox and says plainly that the process is live. Nothing here claims anything about the
+    company's decision, so the ladder is capped below the review threshold unless a core phrase
+    fired -- an outbound message reports the user's own action and is theirs to confirm.
+    """
+    result = phrases.score(
+        rs.phrases, subject=message.subject, body=_text_body(message), direction="outbound"
+    )
+    best = result.best()
+    if best is None:
+        # Nothing job-related in it: a reply to a friend, a receipt, a mail to oneself.
+        return (
+            EmailClassificationCreate(
+                msg_id=message.msg_id,
+                is_job_related=False,
+                category=EmailCategory.OTHER,
+                confidence=SELF_SENT_CONFIDENCE,
+                method=ClassifyMethod.RULE,
+                language=message.language,
+            ),
+            result,
+        )
+
+    category, score = best
+    confidence = _score_confidence(score)
+    if category not in result.core_hit:
+        confidence = min(confidence, review_threshold - 0.01)
+    resolved = EmailCategory(category)
+    override = result.event_type(category)
+    needs_review = confidence < review_threshold
+    return (
+        EmailClassificationCreate(
+            msg_id=message.msg_id,
+            is_job_related=True,
+            category=resolved,
+            confidence=round(confidence, 3),
+            method=ClassifyMethod.RULE,
+            event_type=EventType(override) if override else CATEGORY_DEFAULT_EVENT[resolved],
+            language=message.language,
+            scores=dict(result.scores) or None,
+            needs_review=needs_review,
+            review_reason=ReviewReason.LOW_CONFIDENCE if needs_review else None,
         ),
         result,
     )
@@ -530,10 +579,24 @@ def process_message(
             _bump(conn, create.rule_id)
             return ProcessResult(msg_id=message.msg_id, category=create.category)
 
-        employer_domain = _employer_domain(rs, message, create, result)
-        names = _company_names(rs, message, _sender_hit(rs, message))
+        outbound = _is_self_sent(message, own_addresses)
+        if outbound:
+            employer_domain = _recipient_domain(rs, message)
+            names = _recipient_names(rs, message)
+            # classify_message has no To header to read; the name it would have proposed is the
+            # user's own, so the proposal is made here instead.
+            create.company = resolve.pick_company_name(names)
+        else:
+            employer_domain = _employer_domain(rs, message, create, result)
+            names = _company_names(rs, message, _sender_hit(rs, message))
         resolution = _resolve(conn, rs, create, domain=employer_domain)
         company_id, blocked_by = _company_id(conn, resolution=resolution)
+        if company_id is None and outbound:
+            # A reply belongs to the conversation it continues. When that conversation already
+            # has an application, the company question is already answered -- and for outbound
+            # mail it often cannot be answered any other way, because the reply goes to an ATS
+            # address under nobody's name.
+            company_id = _thread_company(conn, message)
         if company_id is None:
             # Nothing is written for a company nobody has vouched for yet (decision D39), and
             # nothing is thrown away either: the message waits in the review queue until a human
@@ -559,6 +622,7 @@ def process_message(
             company_id=company_id,
             review_threshold=review_threshold,
             source=source,
+            outbound=outbound,
         )
         if outcome.application_id is not None:
             learn_aliases(
@@ -574,6 +638,15 @@ def process_message(
         classifications.upsert(create)
         _bump(conn, create.rule_id)
         return outcome
+
+
+def _thread_company(conn: sqlite3.Connection, message: EmailMessage) -> int | None:
+    """The company of the application this thread already belongs to, if it belongs to one."""
+    application_id = EmailRepo(conn).thread_application(message.account_id, message.thread_id)
+    if application_id is None:
+        return None
+    application = ApplicationRepo(conn).get(application_id)
+    return application.company_id if application is not None else None
 
 
 def _still_decided(conn: sqlite3.Connection, existing: EmailClassification) -> bool:
@@ -597,6 +670,55 @@ def _still_decided(conn: sqlite3.Connection, existing: EmailClassification) -> b
 def _bump(conn: sqlite3.Connection, rule_id: str | None) -> None:
     if rule_id:
         RuleRepo(conn).bump_fired(rule_id)
+
+
+def _recipient_domain(rs: RuleSet, message: EmailMessage) -> str | None:
+    """The employer domain of a message the user sent: who they wrote to.
+
+    Same guard as the inbound side. Replying to an ATS notification address answers the
+    platform, not the employer, so any address a sender rule recognises names nobody --
+    otherwise one reply to `@...hrmos.co` would teach that domain as an employer for every
+    company using it, which is the contamination 51cb114 had to undo.
+    The subject is deliberately not passed: it belongs to the thread, not to the recipient.
+    """
+    _, addr, domain = get_address(message.to_addr)
+    if addr is None or domain is None:
+        return None
+    return None if match_sender(rs, from_addr=addr, subject="") is not None else domain
+
+
+def _recipient_names(rs: RuleSet, message: EmailMessage) -> list[str]:
+    """Every spelling of the company a message the user sent is addressed to.
+
+    The mirror of _company_names, To in place of From, with the same two exclusions: a reply
+    carries the recruiter's own name as readily as their mail did, and a platform's display
+    name is still the platform's. The subject keeps its bracket through a reply, which is
+    often the only place the company is spelled out at all.
+    """
+    name, addr, _ = get_address(message.to_addr)
+    display = resolve.clean_display_name(rs, name)
+    person = pii.looks_like_person(
+        name or "", address=addr, suffix_tokens=rs.suffix_tokens(), require_all=False
+    ) or resolve.looks_like_mailbox_handle(name or "", addr)
+    if display and (person or resolve.is_platform_name(rs, display)):
+        display = None
+
+    # The bracket goes first and needs no legal form to be believed, unlike the inbound side.
+    # A subject the user replied to is one they already read, and "[Acme] Yucheng <> Recruiter"
+    # names the company where the To header only has a desk ("Business Recruiter"). Nothing is
+    # written from this either way: it is a proposal in the queue (D39).
+    subject_raw = resolve.company_from_subject(rs, _without_reply_prefix(message.subject))
+    subject_name = resolve.clean_display_name(rs, subject_raw) if subject_raw else None
+    return list(dict.fromkeys(n for n in (subject_name, display) if n))
+
+
+# "Re:", "Fwd:", and the stacked forms mail clients leave behind. The bracketed company prefix
+# is anchored to the start of the subject, so a reply hides it until these are stripped.
+_REPLY_PREFIX = re.compile(r"^(?:\s*(?:re|fw|fwd)\s*(?:\[\d+\])?\s*:\s*)+", re.IGNORECASE)
+
+
+def _without_reply_prefix(subject: str) -> str:
+    return _REPLY_PREFIX.sub("", subject or "")
 
 
 def _employer_domain(
@@ -673,6 +795,7 @@ def _attach(
     company_id: int,
     review_threshold: float,
     source: str,
+    outbound: bool = False,
 ) -> ProcessResult:
     """Attach the message to an application it matches, append the event, re-derive the status."""
     applications = ApplicationRepo(conn)
@@ -718,6 +841,7 @@ def _attach(
         create=create,
         application_id=application_id,
         source=source,
+        outbound=outbound,
     )
     create.application_id = application_id
     create.event_id = event_id
@@ -771,10 +895,14 @@ def _log_event(
     create: EmailClassificationCreate,
     application_id: int,
     source: str,
+    outbound: bool = False,
 ) -> tuple[int | None, bool]:
     if create.event_type is None:
         return None, False
     occurred_at = _received_at(message)
+    # Whose move it was, on a timeline where every other line is the company's. A symbol rather
+    # than a word because the summary is the mail's own subject, in the mail's own language.
+    prefix = "↪ " if outbound else ""  # U+21AA RIGHTWARDS ARROW WITH HOOK
     event, inserted = EventRepo(conn).add_idempotent(
         EventCreate(
             application_id=application_id,
@@ -783,7 +911,7 @@ def _log_event(
             source=EventSource.GMAIL,
             source_ref=f"gmail:{message.account_id}:{message.gmail_id}",
             confidence=create.confidence,
-            summary=(message.subject_public or message.subject)[:SUMMARY_MAX] or None,
+            summary=(prefix + (message.subject_public or message.subject))[:SUMMARY_MAX] or None,
         ),
         actor="system",
         source=source,

@@ -811,6 +811,7 @@ def test_a_name_in_the_subject_reaches_the_queue_without_its_legal_form(
 
 
 def test_mail_the_user_sent_is_ignored(conn: sqlite3.Connection, rs, campaign) -> None:
+    """A courtesy with no job-related wording stays out of everything, as it always has."""
     record = make_record(
         "sent1",
         from_addr="me@example.com",
@@ -822,6 +823,124 @@ def test_mail_the_user_sent_is_ignored(conn: sqlite3.Connection, rs, campaign) -
     result = run(conn, rs, campaign, record)
     assert counts(conn) == (0, 0)
     assert result.category == EmailCategory.OTHER
+
+
+# ---------------------------------------------------------------------------- outbound mail
+
+
+def test_the_users_own_reply_lands_on_the_thread_it_continues(
+    conn: sqlite3.Connection, rs, campaign, tracked
+) -> None:
+    """The reply is often the only trace: the company's mail may come from an ATS we miss."""
+    application = tracked()
+    inbound = make_record(
+        "in1",
+        thread_id="t-assignment",
+        from_addr="recruiting@acme.example",
+        from_name="Acme",
+        subject="コーディングテストのご案内",
+        body="下記より受験してください。",
+    )
+    run(conn, rs, campaign, inbound)
+    reply = make_record(
+        "out1",
+        thread_id="t-assignment",
+        from_addr="me@example.com",
+        from_name="Me",
+        to="Acme <recruiting@acme.example>",
+        subject="Re: コーディングテストのご案内",
+        body="課題を提出いたしました。ご確認のほどよろしくお願いいたします。",
+        labels=("SENT",),
+        day=1,
+    )
+    result = run(conn, rs, campaign, reply)
+
+    assert result.application_id == application.application_id
+    assert result.category == EmailCategory.ASSESSMENT_INVITE
+    event = conn.execute(
+        "SELECT event_type, summary FROM application_event WHERE event_id = ?", (result.event_id,)
+    ).fetchone()
+    assert event["event_type"] == EventType.ASSESSMENT.value
+    # The timeline says whose move it was; every other line on it is the company's.
+    assert event["summary"].startswith("↪ ")
+
+
+def test_a_reply_to_a_known_company_attaches_without_the_thread(
+    conn: sqlite3.Connection, rs, campaign, tracked
+) -> None:
+    """45 of the 85 sent messages in the author's mailbox resolve by recipient domain alone."""
+    application = tracked()
+    CompanyRepo(conn).add_alias(
+        AliasKind.DOMAIN, "acme.example", application.company_id, source="test"
+    )
+    reply = make_record(
+        "out2",
+        from_addr="me@example.com",
+        from_name="Me",
+        to="Acme <recruiting@acme.example>",
+        subject="Re: 日程調整のお願い",
+        body="下記の日程でお願いいたします。",
+        labels=("SENT",),
+    )
+    result = run(conn, rs, campaign, reply)
+    assert result.application_id == application.application_id
+    assert result.category == EmailCategory.SCHEDULING_REQUEST
+
+
+def test_a_reply_to_an_ats_never_teaches_the_platform_as_an_employer(
+    conn: sqlite3.Connection, rs, campaign, tracked
+) -> None:
+    """The outbound mirror of 51cb114: answering a notification address answers the platform."""
+    tracked()
+    reply = make_record(
+        "out3",
+        from_addr="me@example.com",
+        from_name="Me",
+        to="no-reply@acme.n-ats.hrmos.co",
+        subject="Re: 選考のご案内",
+        body="下記の日程でお願いいたします。",
+        labels=("SENT",),
+    )
+    run(conn, rs, campaign, reply)
+    assert CompanyRepo(conn).find_alias(AliasKind.DOMAIN, "hrmos.co") is None
+
+
+def test_an_unplaceable_reply_waits_in_the_queue_only_when_it_is_about_a_process(
+    conn: sqlite3.Connection, rs, campaign
+) -> None:
+    """Job-related wording earns a question; a mail to a friend earns silence."""
+    about_work = run(
+        conn,
+        rs,
+        campaign,
+        make_record(
+            "out4",
+            from_addr="me@example.com",
+            to="hiring@unknown.example",
+            subject="Re: ご連絡",
+            body="課題を提出いたしました。",
+            labels=("SENT",),
+        ),
+    )
+    assert about_work.needs_review is True
+    assert about_work.application_id is None
+
+    personal = run(
+        conn,
+        rs,
+        campaign,
+        make_record(
+            "out5",
+            from_addr="me@example.com",
+            to="friend@example.com",
+            subject="Re: 週末の件",
+            body="了解です、またね。",
+            labels=("SENT",),
+        ),
+    )
+    assert personal.needs_review is False
+    assert personal.category == EmailCategory.OTHER
+    assert counts(conn) == (0, 0)
 
 
 def test_non_process_mail_stores_only_a_classification(

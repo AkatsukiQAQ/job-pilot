@@ -75,6 +75,11 @@ class UrlRule(Sourced):
 
 
 PhraseScope = Literal["subject", "body", "any"]
+# Whose writing a phrase is meant to read. Almost every entry describes what a company says, so
+# that is the default; an entry marked 'outbound' describes what the user themselves writes.
+# Scoring one direction's text with the other's phrases would have the company's "please submit
+# the assignment" and the user's "I have submitted it" fire each other's rules.
+PhraseDirection = Literal["inbound", "outbound", "any"]
 
 
 class PhraseEntry(Sourced):
@@ -84,6 +89,7 @@ class PhraseEntry(Sourced):
     regex: bool = False  # phrase is a regex (applied after NFKC)
     core: bool = False  # rejection needs at least one core hit
     scope: PhraseScope = "any"
+    direction: PhraseDirection = "inbound"
     event_type: str | None = None  # overrides CATEGORY_DEFAULT_EVENT
     track_hint: str | None = None  # 'intern' when the phrase implies an internship process
 
@@ -205,6 +211,7 @@ __all__ = [
     "HeaderName",
     "Lang",
     "Milestone",
+    "PhraseDirection",
     "PhraseEntry",
     "PhraseScope",
     "Question",

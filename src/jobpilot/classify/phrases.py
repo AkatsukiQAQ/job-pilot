@@ -13,7 +13,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 from jobpilot.domain import EmailCategory
-from jobpilot.regions.base import PhraseEntry
+from jobpilot.regions.base import PhraseDirection, PhraseEntry
 from jobpilot.textutil import nfkc
 
 # A subject hit is a stronger signal than a body hit; repeated body hits stop counting quickly so
@@ -93,14 +93,25 @@ def normalize(text: str) -> str:
 
 
 def score(
-    phrases: Sequence[CompiledPhrase], *, subject: str, body: str | None = None
+    phrases: Sequence[CompiledPhrase],
+    *,
+    subject: str,
+    body: str | None = None,
+    direction: PhraseDirection = "inbound",
 ) -> PhraseResult:
-    """Score every category over the subject and (when present) the body."""
+    """Score every category over the subject and (when present) the body.
+
+    ``direction`` says whose writing this text is. Entries are written for one side or the
+    other -- a company asks you to submit the assignment, you reply that you have -- so a pass
+    only considers the entries meant for the side that wrote this message.
+    """
     subject_text = normalize(subject)
     body_text = normalize(body)[:BODY_SCAN_CHARS] if body else ""
     result = PhraseResult()
     for compiled in phrases:
         entry = compiled.entry
+        if not _in_direction(entry.direction, direction):
+            continue
         total = 0.0
         matched = False
         for text, multiplier in ((subject_text, SUBJECT_MULTIPLIER), (body_text, 1.0)):
@@ -122,6 +133,10 @@ def score(
         else:
             result.helpers.setdefault(entry.category, []).append(entry.phrase)
     return result
+
+
+def _in_direction(entry_direction: str, pass_direction: str) -> bool:
+    return "any" in (entry_direction, pass_direction) or entry_direction == pass_direction
 
 
 def _in_scope(scope: str, multiplier: float) -> bool:

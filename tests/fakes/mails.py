@@ -27,6 +27,7 @@ def make_record(
     body: str | None = None,
     from_addr: str | None = "recruiting@acme.example",
     from_name: str | None = "Acme",
+    to: str | None = None,  # the raw To header; the only identity an outbound mail carries
     reply_to: str | None = None,
     sender: str | None = None,
     urls: list[str] | None = None,
@@ -49,6 +50,7 @@ def make_record(
         from_name_public=from_name,
         reply_to_addr=reply_to,
         sender_addr=sender,
+        to_addr=to,
         has_list_unsubscribe=list_unsubscribe,
         subject=subject,
         subject_public=subject,

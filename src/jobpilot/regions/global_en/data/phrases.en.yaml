@@ -372,3 +372,47 @@ items:
     scope: body
     verified: false
     source_url: null
+
+  # ---------------------------------------------------------------- outbound (direction: outbound)
+  # Phrases for mail the user sent. "Please submit the assignment" is the company; "I have
+  # submitted it" is the user, and only the second kind is scored on an outbound pass.
+  - phrase: '(submitted|submitting|attached|sending)\s+(the|my)\s+(assignment|take-?home|coding\s+(test|challenge|exercise)|exercise|task)'
+    category: assessment_invite
+    weight: 3.0
+    regex: true
+    core: true
+    scope: any
+    direction: outbound
+    event_type: assessment
+    verified: false
+    source_url: null
+  - phrase: '\b(i am|i.m)\s+available\b|\bworks for me\b|\bmy availability\b|\b(my|the)\s+(first|preferred)\s+choice\b'
+    category: scheduling_request
+    weight: 2.5
+    regex: true
+    core: true
+    scope: any
+    direction: outbound
+    event_type: scheduling
+    verified: false
+    source_url: null
+  - phrase: '\b(i.?d like to apply|i am applying|submitted my application|please find my (resume|cv))\b'
+    category: application_ack
+    weight: 3.0
+    regex: true
+    core: true
+    scope: any
+    direction: outbound
+    event_type: es_submitted
+    verified: false
+    source_url: null
+  - phrase: '\bwithdraw(ing)?\s+(my|from)\s+(application|candidacy|the process)\b'
+    category: withdrawal_ack
+    weight: 3.0
+    regex: true
+    core: true
+    scope: any
+    direction: outbound
+    event_type: withdrawn
+    verified: false
+    source_url: null
