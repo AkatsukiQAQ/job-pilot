@@ -55,6 +55,15 @@ items:
     verified: true
     source_url: https://www.smartrecruiterscareers.com/recruitment-fraud-information
 
+  - rule_id: teamtailor_from
+    from_pattern: '@([a-z0-9-]+\.)?teamtailor-mail\.com$'
+    platform: teamtailor
+    category: unknown
+    gate: true
+    company_from: display_name
+    verified: false  # vendor domain seen in the wild; no vendor page documents the address
+    source_url: null
+
   - rule_id: workable_from
     from_pattern: '@([a-z0-9-]+\.)?workablemail\.com$'
     platform: workable

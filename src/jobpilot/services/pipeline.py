@@ -610,10 +610,16 @@ def _employer_domain(
     A vendor address (an ATS, a navi site, a test provider) identifies the platform, so treating
     it as the company would merge every employer using that vendor into one row. A forwarded
     message's outer domain is the forwarder's, which is usually the user themselves.
+
+    A rule that keyed on the Sender header is the exception, and calendar invitations are why:
+    Google puts itself in Sender and leaves the organiser in From, so the address on the
+    envelope really is the interviewer's, at the employer's own domain. Discarding it there
+    threw away the only identity those messages carry.
     """
     if result.has(phrases.FORWARD_MARKER):
         return None
-    if _sender_hit(rs, message) is not None:
+    hit = _sender_hit(rs, message)
+    if hit is not None and hit.rule.header != "sender":
         return None
     return message.from_domain
 
@@ -845,9 +851,26 @@ def learn_aliases(
         if norm:
             companies.add_alias(AliasKind.NAME, norm, company_id, source=source)
     if domain:
-        companies.add_alias(AliasKind.DOMAIN, domain.casefold(), company_id, source=source)
+        _learn_domain(companies, domain.casefold(), company_id, source=source)
     if slug:
         companies.add_alias(AliasKind.SLUG, slug.casefold(), company_id, source=source)
+
+
+def _learn_domain(companies: CompanyRepo, domain: str, company_id: int, *, source: str) -> None:
+    """Bind a domain to a company, and unbind it the moment a second company claims it.
+
+    A domain is only evidence of an employer while exactly one employer sends from it. The
+    sender rules catch the vendors we know about, but there is always one more -- a smaller
+    ATS, a scheduling tool, a regional navi site -- and the first mail through it would
+    otherwise teach the resolver that every later employer on that platform is this one.
+    Mail that arrives before the collision stays wrong, which is why the rules matter too;
+    after it, nobody is wrong.
+    """
+    owner = companies.find_alias(AliasKind.DOMAIN, domain)
+    if owner is None:
+        companies.add_alias(AliasKind.DOMAIN, domain, company_id, source=source)
+    elif owner.company_id != company_id:
+        companies.drop_alias(AliasKind.DOMAIN, domain)
 
 
 def create_company(

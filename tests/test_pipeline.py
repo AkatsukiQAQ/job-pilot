@@ -937,3 +937,36 @@ def test_event_source_ref_carries_the_gmail_id(
     assert event is not None
     assert event.source_ref == "gmail:1:ref1"
     assert event.event_type is EventType.INTERVIEW
+
+
+def test_a_vendor_domain_is_never_learned_as_an_employer(conn: sqlite3.Connection, rs) -> None:
+    """One ATS serves many employers, so its domain can only ever mislead.
+
+    The sender rules name the vendors we know of, and this is the net under them: the second
+    company to claim a domain proves the domain belongs to neither.
+    """
+    companies = CompanyRepo(conn)
+    first = companies.add(CompanyCreate(name="Acme", name_norm="acme"))
+    second = companies.add(CompanyCreate(name="Nimbus", name_norm="nimbus"))
+
+    pipeline.learn_aliases(conn, company_id=first.company_id, rs=rs, domain="small-ats.example")
+    assert companies.find_alias(AliasKind.DOMAIN, "small-ats.example") == first
+
+    pipeline.learn_aliases(conn, company_id=second.company_id, rs=rs, domain="small-ats.example")
+    assert companies.find_alias(AliasKind.DOMAIN, "small-ats.example") is None
+
+
+def test_a_calendar_invitation_keeps_the_organisers_domain(conn: sqlite3.Connection, rs) -> None:
+    """Google puts itself in Sender and leaves the interviewer in From, so the envelope
+    address really is the employer's -- the only identity such a message carries."""
+    record = make_record(
+        "cal1",
+        from_addr="recruiter@nimbus.example",
+        from_name="Jane Doe",
+        sender="calendar-notification@google.com",
+        subject="Invitation: Nimbus interview @ Tue Oct 20",
+        body="You have been invited to an interview.",
+    )
+    message = store(conn, record)
+    create, result = pipeline.classify_message(rs, message)
+    assert pipeline._employer_domain(rs, message, create, result) == "nimbus.example"

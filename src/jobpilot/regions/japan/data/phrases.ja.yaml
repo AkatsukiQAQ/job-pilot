@@ -141,6 +141,13 @@ items:
     scope: any
     verified: true
     source_url: https://www.r-agent.com/business/knowhow/article/3977/
+  - phrase: '(選考|面接|面談)のご案内'
+    category: scheduling_request
+    weight: 1.5
+    regex: true
+    scope: any
+    verified: false  # wording observed in the wild; no vendor page documents it
+    source_url: null
   - phrase: '日程調整の(お願い|ご連絡)'
     category: scheduling_request
     weight: 2.5
@@ -242,6 +249,13 @@ items:
     scope: any
     verified: true
     source_url: https://service.onecareer.jp/blog/rejection_mail
+  - phrase: '(選考|面接|書類)(の)?結果'
+    category: result_notice
+    weight: 2.0
+    regex: true
+    scope: subject
+    verified: false  # wording observed in the wild; no vendor page documents it
+    source_url: null
   - phrase: '選考結果について'
     category: result_notice
     weight: 2.0

@@ -18,7 +18,7 @@ items:
     source_url: https://student.dena.com/contact/
 
   - rule_id: hrmos_from
-    from_pattern: '@(?P<tenant>[a-z0-9][a-z0-9-]*)\.hrmos\.co$'
+    from_pattern: '@(?P<tenant>[a-z0-9][a-z0-9-]*)\.(?:[a-z0-9-]+\.)*hrmos\.co$'
     platform: hrmos
     category: unknown
     gate: true
@@ -52,6 +52,33 @@ items:
     company_from: display_name
     verified: false  # domain confirmed via support@; default no-reply local-part unconfirmed
     source_url: https://jobcan-ats.zendesk.com/hc/ja/articles/225122848
+
+  - rule_id: axol_from
+    from_pattern: '@([a-z0-9-]+\.)?axol\.jp$'
+    platform: axol
+    category: unknown
+    gate: true
+    company_from: display_name
+    verified: false  # vendor domain seen in the wild; no vendor page documents the address
+    source_url: null
+
+  - rule_id: mypage_info_from
+    from_pattern: '@([a-z0-9-]+\.)?mypage-info\.com$'
+    platform: mypage_info
+    category: unknown
+    gate: true
+    company_from: display_name
+    verified: false  # vendor domain seen in the wild; no vendor page documents the address
+    source_url: null
+
+  - rule_id: tracks_from
+    from_pattern: '@([a-z0-9-]+\.)?tracks\.run$'
+    platform: tracks
+    category: unknown
+    gate: true
+    company_from: display_name
+    verified: false  # assessment vendor seen in the wild; no vendor page captured
+    source_url: null
 
   # ---------------------------------------------------------------- navi sites / scout platforms (relays)
   - rule_id: mynavi_from

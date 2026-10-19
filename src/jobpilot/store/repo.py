@@ -348,6 +348,15 @@ class CompanyRepo:
             )
         return cur.rowcount == 1
 
+    def drop_alias(self, kind: AliasKind, alias_norm: str) -> bool:
+        """Forget an alias. Returns True when one was there."""
+        with transaction(self.conn):
+            cur = self.conn.execute(
+                "DELETE FROM company_alias WHERE kind = ? AND alias_norm = ?",
+                (kind.value, alias_norm),
+            )
+        return cur.rowcount == 1
+
     def set_current_employer(
         self, company_id: int, flag: bool, *, actor: Actor = "user", source: str = "cli"
     ) -> Company:
