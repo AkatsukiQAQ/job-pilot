@@ -399,6 +399,7 @@ export const ja: Record<Key, string> = {
   'jobs.error.rule_data_invalid': 'ルールファイルを読み込めませんでした。',
   'jobs.error.rate_limited': 'Gmail から速度制限を受けました。少し待って再試行してください。',
   'jobs.error.history_expired': '同期カーソルが失効しました。次回は日付で再取得します。',
+  'jobs.error.triage_config_invalid': '振り分け設定に誤りがあり、同期を開始できませんでした。',
   'jobs.error.sync_failed': '同期に失敗しました。',
   'jobs.error.job_failed': 'ジョブが失敗しました。',
 

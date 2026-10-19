@@ -40,6 +40,9 @@ class Job:
     progress: dict[str, Any] = field(default_factory=dict)
     result: dict[str, Any] | None = None
     error: str | None = None
+    # One line of plain text for the user: which setting, which file, which mailbox. The code
+    # is a closed set the UI translates; this is the part only the failure itself knows.
+    detail: str | None = None
     started_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     finished_at: datetime | None = None
 
@@ -52,6 +55,7 @@ class Job:
             "progress": dict(self.progress),
             "result": self.result,
             "error": self.error,
+            "detail": self.detail,
             "started_at": self.started_at.isoformat(),
             "finished_at": self.finished_at.isoformat() if self.finished_at else None,
         }
@@ -99,6 +103,7 @@ class JobRunner:
                 # A worker that already knows the underlying failure attaches a `code`; the
                 # sync service, for instance, catches the Gmail exception itself.
                 job.error = str(getattr(e, "code", "") or e.__class__.__name__)
+                job.detail = str(e).strip()[:200] or e.__class__.__name__
             finally:
                 job.finished_at = datetime.now(UTC)
 

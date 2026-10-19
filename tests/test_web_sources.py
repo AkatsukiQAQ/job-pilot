@@ -137,6 +137,45 @@ def test_sync_runs_as_a_job_and_reports_its_failure(
     assert finished["error_code"] == "auth_required"
 
 
+def test_a_misconfigured_triager_names_the_setting(
+    client: TestClient,
+    db: sqlite3.Connection,
+    settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The model id in JOBPILOT_TRIAGE used to fail every sync with an opaque `job_failed`."""
+    account_id = seed(db)
+    monkeypatch.setattr(sources.gmail_sync, "get_service", lambda store, account: object())
+    monkeypatch.setattr(settings, "triage", "anthropic:some-model-id")
+
+    started = client.post(f"/api/sources/{account_id}/sync", json={"full": True})
+    finished = wait_for(client, started.json()["job_id"])
+    assert finished["status"] == STATUS_ERROR
+    assert finished["error_code"] == "triage_config_invalid"
+    assert "JOBPILOT_TRIAGE" in finished["detail"]
+
+
+def test_a_failure_inside_the_sync_keeps_its_own_code(
+    client: TestClient, db: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The service already resolved the code; mapping it a second time threw it away."""
+    account_id = seed(db)
+    outcome = sources.gmail_sync.SyncOutcome(
+        account_id=account_id,
+        email="me@example.com",
+        mode="full",
+        error="AuthRequired",
+        error_detail="AuthRequired: the stored token no longer works",
+    )
+    monkeypatch.setattr(sources.gmail_sync, "get_service", lambda store, account: object())
+    monkeypatch.setattr(sources.gmail_sync, "sync_account", lambda *a, **k: outcome)
+
+    started = client.post(f"/api/sources/{account_id}/sync", json={})
+    finished = wait_for(client, started.json()["job_id"])
+    assert finished["error_code"] == "auth_required"
+    assert "no longer works" in finished["detail"]
+
+
 def test_the_resync_button_asks_for_the_full_mode(
     client: TestClient, db: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
 ) -> None:

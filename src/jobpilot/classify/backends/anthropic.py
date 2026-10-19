@@ -12,7 +12,12 @@ from typing import TYPE_CHECKING, Any
 
 from jobpilot.classify.backends import prompt
 from jobpilot.classify.backends.http import post_json
-from jobpilot.classify.triage import BACKEND_ANTHROPIC, TriageRequest, TriageVerdict
+from jobpilot.classify.triage import (
+    BACKEND_ANTHROPIC,
+    ConfigError,
+    TriageRequest,
+    TriageVerdict,
+)
 
 if TYPE_CHECKING:
     from jobpilot.secrets import SecretStore
@@ -26,7 +31,7 @@ MAX_TOKENS = 200
 SECOND_PASS_BELOW = 0.6
 
 
-class MissingCredentials(RuntimeError):
+class MissingCredentials(ConfigError):
     """JOBPILOT_TRIAGE asks for this backend but the model or the key is not configured."""
 
 

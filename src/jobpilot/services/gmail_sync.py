@@ -104,6 +104,8 @@ class SyncOutcome:
     mode: str
     progress: SyncProgress = field(default_factory=SyncProgress)
     error: str | None = None
+    # The same line that goes to source_state, for a caller that wants to show why.
+    error_detail: str | None = None
 
     @property
     def ok(self) -> bool:
@@ -288,14 +290,14 @@ def sync_account(
         )
     except gmail_auth.AuthRequired as e:
         outcome.error = e.__class__.__name__
+        outcome.error_detail = str(e)[:200]
         sources.mark_failure(
-            key, transport=TRANSPORT_NAME, error_label=str(e)[:200], auth_required=True
+            key, transport=TRANSPORT_NAME, error_label=outcome.error_detail, auth_required=True
         )
     except Exception as e:
         outcome.error = e.__class__.__name__
-        sources.mark_failure(
-            key, transport=TRANSPORT_NAME, error_label=f"{e.__class__.__name__}: {e}"[:200]
-        )
+        outcome.error_detail = f"{e.__class__.__name__}: {e}"[:200]
+        sources.mark_failure(key, transport=TRANSPORT_NAME, error_label=outcome.error_detail)
     return outcome
 
 

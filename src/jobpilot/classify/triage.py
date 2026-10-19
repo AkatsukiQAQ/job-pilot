@@ -37,6 +37,20 @@ BACKEND_RULES = "rules"
 BACKEND_ANTHROPIC = "anthropic"
 BACKEND_OPENAI_COMPAT = "openai_compat"
 
+# The stable name the UI translates for every "this configuration cannot be honoured" failure.
+CONFIG_ERROR_CODE = "triage_config_invalid"
+
+
+class ConfigError(ValueError):
+    """The triage settings ask for something that cannot be built.
+
+    A ValueError, so callers that already handle bad configuration keep working. ``code`` is
+    what the web UI translates; the message says which setting is wrong and is shown with it,
+    because a misconfigured triager otherwise fails a whole sync with nothing to act on.
+    """
+
+    code = CONFIG_ERROR_CODE
+
 
 @dataclass(frozen=True)
 class TriageRequest:
@@ -90,14 +104,20 @@ def from_settings(settings: Settings, secrets: SecretStore | None = None) -> Tri
         from jobpilot.classify.backends.openai_compat import OpenAICompatTriager
 
         return OpenAICompatTriager.from_settings(settings, secrets)
-    raise ValueError(f"unknown JOBPILOT_TRIAGE backend {choice!r}")
+    raise ConfigError(
+        f"JOBPILOT_TRIAGE={settings.triage!r} is not a backend name; use"
+        f" {BACKEND_RULES}, {BACKEND_ANTHROPIC} or {BACKEND_OPENAI_COMPAT}"
+        " (the model id goes in JOBPILOT_CLASSIFIER_MODEL)"
+    )
 
 
 __all__ = [
     "BACKEND_ANTHROPIC",
     "BACKEND_OPENAI_COMPAT",
     "BACKEND_RULES",
+    "CONFIG_ERROR_CODE",
     "PROMPT_VERSION",
+    "ConfigError",
     "TriageRequest",
     "TriageVerdict",
     "Triager",

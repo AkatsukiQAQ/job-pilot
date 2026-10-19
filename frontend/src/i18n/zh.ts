@@ -399,6 +399,7 @@ export const zh: Record<Key, string> = {
   'jobs.error.rule_data_invalid': '规则文件读不出来。',
   'jobs.error.rate_limited': 'Gmail 要求降速，稍后再试。',
   'jobs.error.history_expired': '同步游标过期了，下次同步会按日期重新列举。',
+  'jobs.error.triage_config_invalid': '分诊器的配置有问题，同步没有开始。',
   'jobs.error.sync_failed': '同步失败。',
   'jobs.error.job_failed': '作业失败。',
 

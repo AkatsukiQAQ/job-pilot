@@ -399,6 +399,7 @@ export const en = {
   'jobs.error.rule_data_invalid': 'A rule file could not be read.',
   'jobs.error.rate_limited': 'Gmail asked us to slow down. Try again shortly.',
   'jobs.error.history_expired': 'The sync cursor expired; the next sync re-lists by date.',
+  'jobs.error.triage_config_invalid': 'The triage settings are wrong; the sync did not start.',
   'jobs.error.sync_failed': 'The sync failed.',
   'jobs.error.job_failed': 'The job failed.',
 

@@ -202,6 +202,7 @@ export interface JobOut {
   result: Record<string, unknown> | null;
   error: string | null;
   error_code: string | null;
+  detail: string | null;
   started_at: string;
   finished_at: string | null;
 }

@@ -53,8 +53,18 @@ function JobLine({ job }: { job: JobOut }) {
   const { t } = useT();
   const p = job.progress;
   if (job.status === 'error') {
+    // The code says what kind of failure it was, in the user's language; the detail is the one
+    // thing only this failure knows -- which setting, which file -- and is left in English
+    // because it comes from the server verbatim.
     return (
-      <Alert tone="error">{t(`jobs.error.${job.error_code ?? 'job_failed'}` as never)}</Alert>
+      <Alert tone="error">
+        <span>{t(`jobs.error.${job.error_code ?? 'job_failed'}` as never)}</span>
+        {job.detail && (
+          <span className="mt-1 block break-words font-mono text-[11px] opacity-80">
+            {job.detail}
+          </span>
+        )}
+      </Alert>
     );
   }
   if (job.status !== 'running') return null;

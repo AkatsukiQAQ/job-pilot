@@ -44,11 +44,16 @@ ERROR_CODES = {
 }
 
 
+# Codes an exception may already carry on its own `code` attribute, rather than being looked
+# up by class name. They reach the frontend unchanged, so each one needs a `jobs.error.*` entry.
+CARRIED_CODES = frozenset({*ERROR_CODES.values(), "sync_failed", triage_port.CONFIG_ERROR_CODE})
+
+
 class SyncFailed(RuntimeError):
     """A sync job failed. ``code`` is the stable name the UI translates."""
 
-    def __init__(self, failure: str) -> None:
-        super().__init__(failure)
+    def __init__(self, failure: str, detail: str | None = None) -> None:
+        super().__init__(detail or failure)
         self.code = ERROR_CODES.get(failure, "sync_failed")
 
 
@@ -61,8 +66,19 @@ def _runner(request: Request) -> JobRunner:
 def _job_out(job: Job) -> JobOut:
     data = job.as_dict()
     if job.error:
-        data["error_code"] = ERROR_CODES.get(job.error, "job_failed")
+        data["error_code"] = _error_code(job.error)
     return JobOut(**data)
+
+
+def _error_code(error: str) -> str:
+    """``error`` is an exception class name, or a code the exception carried itself.
+
+    Mapping a code a second time is what used to turn every in-sync failure into the useless
+    `job_failed`: `auth_required` is not a class name, so the lookup missed.
+    """
+    if error in ERROR_CODES:
+        return ERROR_CODES[error]
+    return error if error in CARRIED_CODES else "job_failed"
 
 
 @router.get("/sources")
@@ -183,7 +199,7 @@ def start_sync(account_id: int, body: SyncIn, conn: Conn, request: Request) -> J
         finally:
             worker_conn.close()
         if not outcome.ok:
-            raise SyncFailed(outcome.error or "sync_failed")
+            raise SyncFailed(outcome.error or "sync_failed", outcome.error_detail)
         return {"mode": outcome.mode, **outcome.progress.as_dict()}
 
     try:

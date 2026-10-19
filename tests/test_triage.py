@@ -220,5 +220,19 @@ def test_the_default_is_offline() -> None:
 
 
 def test_an_unknown_backend_is_refused() -> None:
-    with pytest.raises(ValueError, match="unknown"):
+    with pytest.raises(triage_port.ConfigError) as caught:
         triage_port.from_settings(Settings(triage="wishful-thinking"))
+    # The two things the user needs: a code the UI can translate, and which setting took the
+    # wrong value -- putting the model id in JOBPILOT_TRIAGE is the easy mistake.
+    assert caught.value.code == triage_port.CONFIG_ERROR_CODE
+    assert "JOBPILOT_TRIAGE" in str(caught.value)
+    assert "JOBPILOT_CLASSIFIER_MODEL" in str(caught.value)
+
+
+def test_a_backend_without_credentials_is_the_same_kind_of_failure() -> None:
+    from jobpilot.classify.backends.anthropic import MissingCredentials
+
+    with pytest.raises(MissingCredentials) as caught:
+        triage_port.from_settings(Settings(triage="anthropic"))
+    assert isinstance(caught.value, triage_port.ConfigError)
+    assert caught.value.code == triage_port.CONFIG_ERROR_CODE

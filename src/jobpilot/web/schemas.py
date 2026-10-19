@@ -252,6 +252,7 @@ class JobOut(BaseModel):
     result: dict[str, Any] | None = None
     error: str | None = None
     error_code: str | None = None
+    detail: str | None = None  # the reason, shown under the translated code
     started_at: str
     finished_at: str | None = None
 
