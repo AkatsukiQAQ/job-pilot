@@ -36,6 +36,9 @@ class Job:
     job_id: str
     kind: str
     account_id: int | None
+    # Which source this job belongs to ('gmail:1', 'gcal:1'): two sources may share a numeric
+    # account id, and a calendar sync must not look busy because the mailbox is syncing.
+    source: str | None = None
     status: str = STATUS_RUNNING
     progress: dict[str, Any] = field(default_factory=dict)
     result: dict[str, Any] | None = None
@@ -51,6 +54,7 @@ class Job:
             "job_id": self.job_id,
             "kind": self.kind,
             "account_id": self.account_id,
+            "source": self.source,
             "status": self.status,
             "progress": dict(self.progress),
             "result": self.result,
@@ -77,6 +81,7 @@ class JobRunner:
         kind: str,
         account_id: int | None,
         fn: Callable[[Job], dict[str, Any] | None],
+        source: str | None = None,
     ) -> Job:
         """Run ``fn`` on a daemon thread. ``fn`` receives the Job so it can report progress.
 
@@ -89,9 +94,12 @@ class JobRunner:
             for job in self._jobs.values():
                 if job.status != STATUS_RUNNING:
                     continue
-                if job.account_id == account_id or (kind == KIND_AUTH and job.kind == KIND_AUTH):
+                same_source = (
+                    job.source == source if source is not None else job.account_id == account_id
+                )
+                if same_source or (kind == KIND_AUTH and job.kind == KIND_AUTH):
                     raise JobBusy(job.job_id)
-            job = Job(job_id=uuid4().hex, kind=kind, account_id=account_id)
+            job = Job(job_id=uuid4().hex, kind=kind, account_id=account_id, source=source)
             self._jobs[job.job_id] = job
 
         def run() -> None:
@@ -121,6 +129,13 @@ class JobRunner:
                 for j in self._jobs.values()
                 if j.account_id == account_id and j.status == STATUS_RUNNING
             ),
+            None,
+        )
+
+    def for_source(self, source: str) -> Job | None:
+        """The running job for one source ('gmail:1', 'gcal:1'), if any."""
+        return next(
+            (j for j in self._jobs.values() if j.source == source and j.status == STATUS_RUNNING),
             None,
         )
 

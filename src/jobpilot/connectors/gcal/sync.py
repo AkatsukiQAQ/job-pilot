@@ -85,6 +85,15 @@ def list_events(
     return EventPage(events=out, next_sync_token=token)
 
 
+def fetch_calendar_identity(service: Any, *, calendar_id: str = "primary", budget: Budget) -> str:
+    """Whose calendar this is. events.list echoes the calendar's own title back as `summary`,
+    and for a primary calendar that title is the account's address -- which the events scope
+    can see, where calendarList.get would need a broader one."""
+    budget.spend(UNITS_LIST)
+    resp = _list(service.events().list(calendarId=calendar_id, maxResults=1))
+    return str(resp.get("summary") or "").casefold()
+
+
 def get_event_times(event: dict[str, Any]) -> Iterator[tuple[str, bool]]:
     """(RFC3339 or date string, is_all_day) for an event's start and end, in that order."""
     for key in ("start", "end"):
@@ -113,4 +122,4 @@ def _rfc3339(moment: datetime) -> str:
 # Only the read verbs, as in gmail/sync.py: tests/test_readonly_guard.py asserts that a
 # connector's exported surface cannot be read as anything but fetching. The page dataclass and
 # the expiry exception are imported by name where they are needed.
-__all__ = ["list_events"]
+__all__ = ["fetch_calendar_identity", "list_events"]

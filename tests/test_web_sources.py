@@ -5,15 +5,35 @@ from __future__ import annotations
 import sqlite3
 import time
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
-from jobpilot.domain import CampaignCreate, CampaignKind, SourceHealth
+from jobpilot.domain import (
+    ApplicationCreate,
+    CalendarEventCreate,
+    CampaignCreate,
+    CampaignKind,
+    CompanyCreate,
+    EventType,
+    Origin,
+    SourceHealth,
+    Track,
+)
 from jobpilot.settings import Settings
 from jobpilot.store.db import connect, run_migrations
-from jobpilot.store.repo import CampaignRepo, EmailAccountRepo, SourceStateRepo
+from jobpilot.store.repo import (
+    ApplicationRepo,
+    CalendarAccountRepo,
+    CalendarEventRepo,
+    CampaignRepo,
+    CompanyRepo,
+    EmailAccountRepo,
+    EventRepo,
+    SourceStateRepo,
+)
 from jobpilot.web import sources
 from jobpilot.web.app import create_app
 from jobpilot.web.jobs import STATUS_DONE, STATUS_ERROR, JobRunner
@@ -204,7 +224,9 @@ def test_a_second_sync_for_the_same_account_is_refused(
     runner = client.app.state.jobs  # type: ignore[attr-defined]
     assert isinstance(runner, JobRunner)
     gate = __import__("threading").Event()
-    runner.start("sync", account_id, lambda job: gate.wait(2) and None)
+    runner.start(
+        "sync", account_id, lambda job: gate.wait(2) and None, source=f"gmail:{account_id}"
+    )
     try:
         r = client.post(f"/api/sources/{account_id}/sync", json={})
         assert r.status_code == 409
@@ -250,7 +272,9 @@ def test_a_running_job_is_attached_to_its_account(
     account_id = seed(db)
     runner = client.app.state.jobs  # type: ignore[attr-defined]
     gate = __import__("threading").Event()
-    runner.start("sync", account_id, lambda job: gate.wait(2) and None)
+    runner.start(
+        "sync", account_id, lambda job: gate.wait(2) and None, source=f"gmail:{account_id}"
+    )
     try:
         row = next(r for r in client.get("/api/sources").json() if r["account_id"] == account_id)
         assert row["job"] is not None
@@ -267,3 +291,107 @@ def test_the_runner_records_a_successful_result(client: TestClient, db: sqlite3.
     assert finished["status"] == STATUS_DONE
     assert finished["result"] == {"mode": "incremental", "landed": 3}
     assert finished["error"] is None
+
+
+# ---------------------------------------------------------------- calendar as its own source
+
+
+def seed_calendar(db: sqlite3.Connection, email: str = "me@example.com") -> int:
+    account = CalendarAccountRepo(db).add(email, token_ref="gcal-test")
+    SourceStateRepo(db).mark_enabled(f"gcal:{account.account_id}")
+    db.commit()
+    return account.account_id
+
+
+def test_both_kinds_of_source_are_listed_side_by_side(
+    client: TestClient, db: sqlite3.Connection
+) -> None:
+    mailbox = seed(db)
+    calendar = seed_calendar(db)
+    rows = client.get("/api/sources").json()
+    assert [(r["kind"], r["account_id"]) for r in rows] == [
+        ("gmail", mailbox),
+        ("gcal", calendar),
+    ]
+    assert [r["source"] for r in rows] == [f"gmail:{mailbox}", f"gcal:{calendar}"]
+
+
+def test_disabling_a_calendar_leaves_the_mailbox_alone(
+    client: TestClient, db: sqlite3.Connection
+) -> None:
+    seed(db)
+    calendar = seed_calendar(db)
+    off = client.post(f"/api/sources/calendar/{calendar}/enabled", json={"enabled": False}).json()
+    assert off["kind"] == "gcal"
+    assert off["enabled"] is False
+    mailbox_row = next(r for r in client.get("/api/sources").json() if r["kind"] == "gmail")
+    assert mailbox_row["enabled"] is True
+
+
+def test_the_two_sources_do_not_block_each_other(
+    client: TestClient, db: sqlite3.Connection
+) -> None:
+    """They share a numeric id; a busy mailbox must not make its calendar look busy."""
+    account_id = seed(db)
+    calendar = seed_calendar(db, "other@example.com")
+    assert calendar == account_id  # both tables start at 1: the collision this test is about
+    runner = client.app.state.jobs  # type: ignore[attr-defined]
+    gate = __import__("threading").Event()
+    runner.start(
+        "sync", account_id, lambda job: gate.wait(2) and None, source=f"gmail:{account_id}"
+    )
+    try:
+        rows = client.get("/api/sources").json()
+        assert next(r for r in rows if r["kind"] == "gmail")["job"] is not None
+        assert next(r for r in rows if r["kind"] == "gcal")["job"] is None
+    finally:
+        gate.set()
+
+
+def test_an_unmatched_entry_is_placed_by_hand_and_can_be_taken_off_again(
+    client: TestClient, db: sqlite3.Connection
+) -> None:
+    calendar = seed_calendar(db)
+    campaign = CampaignRepo(db).add(
+        CampaignCreate(name="Cycle A", kind=CampaignKind.NEWGRAD, region_pack="japan")
+    )
+    company_id = CompanyRepo(db).add(CompanyCreate(name="Acme", name_norm="acme")).company_id
+    application = ApplicationRepo(db).add(
+        ApplicationCreate(
+            campaign_id=campaign.campaign_id,
+            company_id=company_id,
+            track=Track.NEWGRAD,
+            role_norm="",
+            origin=Origin.MANUAL,
+        ),
+        actor="user",
+        source="test",
+    )
+    cal_event_id, _ = CalendarEventRepo(db).upsert(
+        CalendarEventCreate(
+            account_id=calendar,
+            provider_event_id="e1",
+            starts_at=datetime(2026, 4, 1, 5, 0, tzinfo=UTC),
+            title="Chat",
+            title_public="Chat",
+        )
+    )
+    db.commit()
+
+    waiting = client.get("/api/calendar/unmatched").json()
+    assert [e["cal_event_id"] for e in waiting] == [cal_event_id]
+
+    placed = client.post(
+        f"/api/calendar/{cal_event_id}/assign",
+        json={"application_id": application.application_id},
+    ).json()
+    assert placed["application_id"] == application.application_id
+    assert placed["matched_by"] == "manual"
+    # A human said this is the one, so it lands on the timeline even though "Chat" names no step.
+    events = EventRepo(db).list_for(application.application_id)
+    assert [e.event_type for e in events] == [EventType.INTERVIEW]
+    assert client.get("/api/calendar/unmatched").json() == []
+
+    client.post(f"/api/calendar/{cal_event_id}/assign", json={"application_id": None})
+    assert EventRepo(db).list_for(application.application_id) == []
+    assert len(client.get("/api/calendar/unmatched").json()) == 1

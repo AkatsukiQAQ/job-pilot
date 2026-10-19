@@ -1929,6 +1929,14 @@ class CalendarEventRepo:
         params.append(limit)
         return [CalendarEvent.from_row(r) for r in self.conn.execute(sql, params)]
 
+    def count(self, account_id: int | None = None) -> int:
+        sql = "SELECT COUNT(*) FROM calendar_event"
+        params: list[Any] = []
+        if account_id is not None:
+            sql += " WHERE account_id = ?"
+            params.append(account_id)
+        return int(self.conn.execute(sql, params).fetchone()[0])
+
     def count_unmatched(self, account_id: int | None = None) -> int:
         sql = (
             "SELECT COUNT(*) FROM calendar_event"

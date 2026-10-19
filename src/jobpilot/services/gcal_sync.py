@@ -278,6 +278,43 @@ def sync_account(
     return outcome
 
 
+def assign(
+    conn: sqlite3.Connection,
+    *,
+    rs: RuleSet,
+    cal_event_id: int,
+    application_id: int | None,
+) -> None:
+    """Place an entry on an application by hand, or take it off one again.
+
+    The human has said what the title could not, so the entry earns a timeline line even when
+    the wording names no step -- an interview is still an interview when it is called "Chat".
+    """
+    events = CalendarEventRepo(conn)
+    stored = events.get(cal_event_id)
+    if stored is None:
+        return
+    _drop_timeline_entry(conn, cal_event_id=cal_event_id, event_id=stored.event_id)
+    if application_id is None:
+        return
+    record = CalendarEventCreate(
+        account_id=stored.account_id,
+        provider_event_id=stored.provider_event_id,
+        starts_at=stored.starts_at,
+        title=stored.title,
+        title_public=stored.title_public,
+    )
+    event_id = _write_timeline_entry(
+        conn, rs=rs, record=record, application_id=application_id, fallback=EventType.INTERVIEW
+    )
+    events.set_match(
+        cal_event_id,
+        application_id=application_id,
+        matched_by=MatchedBy.MANUAL,
+        event_id=event_id,
+    )
+
+
 def _ingest(
     conn: sqlite3.Connection,
     *,
@@ -375,9 +412,14 @@ def _match(
 
 
 def _write_timeline_entry(
-    conn: sqlite3.Connection, *, rs: RuleSet, record: CalendarEventCreate, application_id: int
+    conn: sqlite3.Connection,
+    *,
+    rs: RuleSet,
+    record: CalendarEventCreate,
+    application_id: int,
+    fallback: EventType | None = None,
 ) -> int | None:
-    event_type = _meeting_type(rs, record.title)
+    event_type = _meeting_type(rs, record.title) or fallback
     if event_type is None:
         return None
     event, _ = EventRepo(conn).add_idempotent(
@@ -470,6 +512,7 @@ __all__ = [
     "CalendarOutcome",
     "CalendarProgress",
     "adopt_mailbox_grant",
+    "assign",
     "calendar_token_ref",
     "find_reusable_grant",
     "get_service",

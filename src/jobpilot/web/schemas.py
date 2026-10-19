@@ -258,18 +258,40 @@ class JobOut(BaseModel):
 
 
 class SourceOut(BaseModel):
+    kind: str  # 'gmail' | 'gcal'
+    source: str  # the key both the API and source_state use: '<kind>:<account_id>'
     account_id: int
     email: str
     label: str | None
     enabled: bool
     backfill_done: bool
     has_cursor: bool
-    message_count: int
+    message_count: int  # messages for a mailbox, entries for a calendar
+    unmatched_count: int = 0  # calendars only: entries waiting to be placed by hand
     last_sync_at: datetime | None
     health: str  # SourceHealth value
     last_error: str | None
     data_as_of: datetime | None
     job: JobOut | None = None
+
+
+class CalendarEventOut(BaseModel):
+    """One calendar entry on the sources page, scrubbed: only *_public text leaves the store."""
+
+    cal_event_id: int
+    account_id: int
+    title: str
+    starts_at: datetime
+    ends_at: datetime | None
+    is_all_day: bool
+    organizer_domain: str | None
+    attendee_domains: list[str]
+    application_id: int | None
+    matched_by: str | None
+
+
+class AssignIn(BaseModel):
+    application_id: int | None  # None detaches the entry again
 
 
 class AuthIn(BaseModel):
