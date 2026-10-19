@@ -32,6 +32,7 @@ from jobpilot.domain import (
     KIND_DEFAULT_TRACK,
     NON_PROCESS_CATEGORIES,
     STATUS_RANK,
+    VERDICT_REJECTED,
     AliasKind,
     Application,
     ApplicationStatus,
@@ -39,6 +40,7 @@ from jobpilot.domain import (
     ClassifyMethod,
     CompanyCreate,
     EmailCategory,
+    EmailClassification,
     EmailClassificationCreate,
     EmailMessage,
     EmailMessageCreate,
@@ -503,7 +505,7 @@ def process_message(
     """Classify one stored message and write what it implies, in a single transaction."""
     classifications = ClassificationRepo(conn)
     existing = classifications.get(message.msg_id)
-    if existing is not None and existing.user_verdict is not None:
+    if existing is not None and _still_decided(conn, existing):
         # A human already decided this one; automatic passes never revisit it.
         return ProcessResult(
             msg_id=message.msg_id,
@@ -571,6 +573,24 @@ def process_message(
         classifications.upsert(create)
         _bump(conn, create.rule_id)
         return outcome
+
+
+def _still_decided(conn: sqlite3.Connection, existing: EmailClassification) -> bool:
+    """Whether a past verdict still decides anything, and so should stop a re-read.
+
+    Two kinds of verdict age differently. "Ignore" is about the message, and the message does
+    not change: no re-sync should ask again about a newsletter the user has already waved away.
+    "Accept" and "correct" are about a *link* to an application, and if the user later deleted
+    that application the verdict points at nothing -- it stops being a decision and becomes a
+    gag order, which is how a dozen messages went permanently invisible here.
+    """
+    if existing.user_verdict is None:
+        return False
+    if existing.user_verdict == VERDICT_REJECTED:
+        return True
+    if existing.application_id is None:
+        return False
+    return ApplicationRepo(conn).get(existing.application_id) is not None
 
 
 def _bump(conn: sqlite3.Connection, rule_id: str | None) -> None:

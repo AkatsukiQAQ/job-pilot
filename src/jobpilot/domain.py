@@ -280,6 +280,13 @@ SILENCE_STATUSES: Final[frozenset[ApplicationStatus]] = frozenset(
 # status engine, the API and the frontend cannot drift apart.
 DEFAULT_REVIEW_THRESHOLD: Final[float] = 0.7
 
+# email_classification.user_verdict. The CHECK in 0001_init.sql holds the same three values;
+# they live here because both the review service that writes them and the pipeline that
+# respects them need the names, and the pipeline cannot import the service.
+VERDICT_ACCEPTED: Final[str] = "accepted"
+VERDICT_CORRECTED: Final[str] = "corrected"
+VERDICT_REJECTED: Final[str] = "rejected"
+
 # ---------------------------------------------------------------------------- row models
 
 
@@ -599,6 +606,9 @@ __all__ = [
     "NON_PROCESS_CATEGORIES",
     "SILENCE_STATUSES",
     "STATUS_RANK",
+    "VERDICT_ACCEPTED",
+    "VERDICT_CORRECTED",
+    "VERDICT_REJECTED",
     "AliasKind",
     "Application",
     "ApplicationCreate",

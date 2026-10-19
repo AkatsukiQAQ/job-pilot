@@ -479,3 +479,29 @@ def test_merging_refuses_when_both_rows_hold_the_same_application(conn, rs, camp
         manual.merge_companies(conn, keep_id=keep.company_id, drop_id=drop.company_id)
     # Refused means nothing moved.
     assert CompanyRepo(conn).get(drop.company_id) is not None
+
+
+def test_a_verdict_pointing_at_a_deleted_application_stops_counting(conn, rs, campaign) -> None:
+    """Accepting says "this belongs to that application". Delete the application and the
+    sentence has no object left -- it must not go on silencing the message."""
+    result = pending_on_existing(conn, rs, campaign)
+    review.accept(conn, result.msg_id, rs=rs, campaign=campaign, review_threshold=THRESHOLD)
+    row = ClassificationRepo(conn).get(result.msg_id)
+    assert row is not None and row.application_id is not None
+    manual.delete_application(conn, application_id=row.application_id)
+
+    message = EmailRepo(conn).get(result.msg_id)
+    assert message is not None
+    again = pipeline.process_message(conn, rs=rs, message=message, campaign=campaign)
+    assert again.skipped is False
+
+
+def test_an_ignored_message_is_never_asked_about_twice(conn, rs, campaign) -> None:
+    """The other half of the same rule: "ignore" is about the mail, and mail does not change."""
+    result = ingest(conn, rs, campaign, sonar_mail("s1"))
+    review.ignore(conn, result.msg_id, review_threshold=THRESHOLD)
+    seed_application(conn, campaign)
+    message = EmailRepo(conn).get(result.msg_id)
+    assert message is not None
+    again = pipeline.process_message(conn, rs=rs, message=message, campaign=campaign)
+    assert again.skipped is True

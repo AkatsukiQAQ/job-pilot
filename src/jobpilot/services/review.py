@@ -18,6 +18,9 @@ from typing import Any
 from jobpilot.classify.rules import RuleSet
 from jobpilot.domain import (
     KIND_DEFAULT_TRACK,
+    VERDICT_ACCEPTED,
+    VERDICT_CORRECTED,
+    VERDICT_REJECTED,
     Application,
     ApplicationCreate,
     Campaign,
@@ -43,9 +46,6 @@ from jobpilot.store.repo import (
 
 SOURCE = "web"
 MAX_CANDIDATES = 3
-VERDICT_ACCEPTED = "accepted"
-VERDICT_CORRECTED = "corrected"
-VERDICT_REJECTED = "rejected"
 
 
 class ReviewItemMissing(KeyError):
