@@ -18,7 +18,7 @@
 | 1 | 基础网页看板 | FastAPI 看板 API + 手动录入 + React 四页（看板 / Pipeline / 申请详情 / 周期设置） | 完成（2026-09-21 验收通过；`step1-board` + `feat/ui-reconstruction`） |
 | 2a | Gmail 接入 | 规则与短语、同步与分类管线、`sync / senders / watch`、信息源页、待复核页 | |
 | 2b | LinkedIn 导出导入 | `import linkedin <zip>`、Easy Apply 合并 | |
-| 2c | Calendar 面试 | `interview_event`、gcal 只读同步、面试页 | |
+| 2c | Calendar 面试 | gcal 只读同步与匹配（已随 2a 做掉，见下）、面试页、看板「后续面试」 | 接入部分完成（2026-10-19，`step2b-calendar`） |
 | 3a | 只读对话 | MCP 只读工具 + 应用内对话页只读问答 | |
 | 3b | 提议 / 确认 | `pending_actions`、确认卡片、语言操作、待复核裁决 | |
 | 4 | 岗位搜索 v1 | 只读岗位源、目击与核验、去重、排序、研究请求、评估粘贴岗位、比较 | |
@@ -84,7 +84,9 @@
 
 ### 2c · Calendar 面试
 
-迁移 0003：`interview_event`。`connectors/gcal/sync.py`（syncToken 增量，410 重拉，只读守卫扩展到 Calendar）；Calendly 与日历邀请邮件产出事件；面试页（月份概览 + Agenda，确认 vs 待排期，无链接显示待确认）；看板「后续面试」区接真实数据。退出：过去 90 天每个面试邀请成为 `interview_event` 并链接到正确申请；`meeting_url` 缺失时 UI 显示待确认。
+**提前到 2a 之后做了接入部分**（用户 2026-10-19 要求「gmail 和 google calendar 拆开，日历也能单独同步、补面试时间」），分支 `step2b-calendar`：迁移 0003 建的是 `calendar_account` + `calendar_event`（不是 `interview_event`——面试时间直接进 `application_event`，时间线只有一条，决策 D47）；`connectors/gcal/sync.py`（syncToken 增量，410 退回时间窗，主机钉死 `calendar.googleapis.com`）；日历独立授权、独立开关，信息源页两张卡片，未匹配日程手动指派。
+
+**本步剩下的**：Calendly 与日历邀请邮件产出事件；面试页（月份概览 + Agenda，确认 vs 待排期，无链接显示待确认）；看板「后续面试」区接真实数据。退出：过去 90 天每个面试邀请链接到正确申请；`meeting_url` 缺失时 UI 显示待确认。
 
 ---
 

@@ -98,7 +98,7 @@ flowchart LR
 
 | 层 | 机制 | 测试 |
 |---|---|---|
-| 1 凭据范围 | Google 令牌只含 `gmail.readonly` + `calendar.events.readonly`；`jobpilot auth google` 在落盘前断言 `set(scopes) ⊆ ALLOWED_SCOPES`；启动时再对 `oauth2.googleapis.com/tokeninfo` 做一次在线核对 | 单元测试：范围集合不变 |
+| 1 凭据范围 | 每个信息源一次授权（D47）：邮箱只要 `gmail.readonly`，日历只要 `calendar.events.readonly`；两者的并集 `ALLOWED_SCOPES` 是只读天花板，落盘前断言 `set(scopes) ⊆ ALLOWED_SCOPES`、本次要的都给了；启动时再对 `oauth2.googleapis.com/tokeninfo` 做一次在线核对 | 单元测试：范围集合不变、两源互不包含 |
 | 2 传输 | 所有 Google 请求走 `ReadOnlyHttp`（`AuthorizedHttp` 子类，非 GET 抛 `WriteAttempted`，不使用 `/batch` 端点，因为 batch 包体可夹带写子请求）；岗位源走 httpx `GetOnlyTransport`；`FORBIDDEN_HOSTS`（linkedin.com、indeed.com、glassdoor.com、wantedly.com、bizreach.jp、mynavi.jp、rikunabi.com 等）直接拒绝 | 测试：POST / PUT / PATCH / DELETE 抛异常 |
 | 3 代码面 | `jobpilot.connectors` 只导出 `fetch_* / list_* / get_* / import_*`；LinkedIn 连接器零网络代码；依赖树中没有 smtplib、imaplib、playwright、selenium、linkedin_api | 测试：导入全部模块，扫描公开符号名与 import 列表 |
 | 4 工具注册表 | LLM / MCP 可见工具是静态白名单，每个声明 `side_effect ∈ {none, local_db}`；工具模块不得导入 connectors（导入图测试）；本地写操作两阶段（`propose_*` → `pending_actions` → `confirm_action`），确认动作由宿主审批、UI 点击或程序侧正则完成 | 测试：注册表快照 |
@@ -128,6 +128,8 @@ flowchart LR
 | `email_classification` | 1 | `gmail_id PK`, `is_job_related`, `category`, `company`, `role`, `ats`, `stage`, `action_required`, `deadline_iso`, `event_start_iso`, `meeting_url NULL`, `meeting_link_pending`, `portal_url`, `language`, `confidence`, `method CHECK IN ('rule','llm')`, `rule_id`, `model`, `prompt_version`, `input_hash` | 缓存键 `(gmail_id, prompt_version)`；置信度 < 0.7 进待复核 |
 | `classification_rule` / `rule_stat` | 1 | `rule_id`, `from_pattern`, `subject_pattern`, `body_url_pattern`, `platform`, `category`, `gate`, `region_pack`, `verified`, `source_url`; `rule_stat(rule_id, n_fired, n_confirmed, n_rejected, last_fired_at)` | 三档：观测精度 ≥ 0.95 可直接写 `auto_status`；0.90 到 0.95 只写事件不改状态；< 0.90 降级为仅提议 |
 | `pii_aliases` | 1 | `alias PK`, `kind CHECK IN ('email','phone','url','person')`, `value_hash`, `first_seen_at` | 稳定别名，供 LLM 输入与工具返回值共用 |
+| `calendar_account` | 2b | `account_id`, `email`, `token_ref`, `calendar_id`, `sync_token`, `enabled` | 日历是独立信息源（D47）：自己的授权、自己的游标。`token_ref` 不唯一——一次授权可以同时服务邮箱与日历 |
+| `calendar_event` | 2b | `cal_event_id`, `account_id`, `provider_event_id`, `ical_uid`, `status`, `starts_at`, `title_public`, `organizer_domain`, `attendee_domains`, `application_id NULL`, `matched_by`, `event_id NULL` | 每条日程都落库；匹配不上的留 `application_id IS NULL` 计数待指派，`matched_by` 记匹配依据，错了能回溯 |
 | `interview_event` | 3 | `interview_id`, `application_id`, `gcal_event_id UNIQUE NULL`, `gmail_id NULL`, `round_label`, `start_at`, `end_at`, `mode CHECK IN ('online','onsite','phone','unknown')`, `meeting_url NULL`, `location`, `status CHECK IN ('confirmed','pending_schedule','cancelled')`, `source` | 确认与待排期分开；无链接则 `meeting_url` 为空，UI 显示「待确认」 |
 | `pending_actions` | 2 | `id`, `tool`, `args_json`, `summary`, `diff_json`, `candidates_json`, `status CHECK IN ('pending','confirmed','cancelled','expired')`, `created_at`, `expires_at`, `confirmed_via CHECK IN ('host_approval','cli','ui_click','keyword')` | 两阶段写入；邮件匹配到 2 到 3 条候选申请时提议「链接到其中一条」而不是自动新建 |
 | `audit_log` | 1 | `id`, `ts`, `actor CHECK IN ('user','llm','system')`, `action`, `table_name`, `row_id`, `before_json`, `after_json`, `source` | 所有变更，包括同步引起的 `auto_status` 变化 |
@@ -178,7 +180,13 @@ flowchart LR
 
 ### 6.2 Google Calendar
 
-- `calendar.events.readonly`，`events.list(calendarId='primary', timeMin=now-90d, singleEvents=true)` 取 `nextSyncToken`，之后同一节拍增量；410 则清空重拉。
+**已实现（第 2b 步，决策 D47）**：独立信息源 —— 独立授权、独立游标、独立开关，断开日历不影响 Gmail。
+
+- `calendar.events.readonly` **单独**授权（`jobpilot calendar connect` 或信息源页的「连接日历」）；已经覆盖这个范围的旧 Gmail 授权可直接复用，不再弹同意页。令牌存在自己的槽位限定符 `gcal-<hash>` 下，写进邮箱的限定符会把邮箱的范围覆盖掉。
+- 主机钉死 `calendar.googleapis.com`（发现文档默认走 `www.googleapis.com`，那是所有 Google API 的公共主机，放进白名单等于白名单失效）。
+- `events.list(calendarId='primary', singleEvents=true, showDeleted=true)` 取 `nextSyncToken` 增量；410 退回时间窗（`JOBPILOT_CALENDAR_PAST_DAYS` / `_FUTURE_DAYS`，默认过去 180 天到未来 120 天——面试在未来，邮件那套只看过去的窗口在这里是错的）。
+- 落库 `calendar_event`（迁移 0003），再匹配：组织者域名 → 参会者域名 → 标题别名，全部走 `resolve_company`，**不新建公司也不新建申请**（D39/D40）。匹配不到就留在表里计数，由用户在信息源页手动指派。
+- 只有标题点明选考环节（`scope: title` 的短语）才写 `application_event`；否则日历一匹配上公司，那家公司的每场例会都会变成面试。改期按 `source_ref` 删旧写新，取消则删掉派生事件。
 - 与申请关联：参会者或组织者域名 + 标题关键词（interview | 面接 | 面談 | 面试 | screen | onsite）；`conferenceData.entryPoints` 取会议链接，没有就留空。
 - 与邮件里的 `.ics` 按 `iCalUID` 去重。Calendly 邮件（`notifications@calendly.com`）与 Google Calendar 邀请邮件（`Sender:` 头为 `calendar-notification@google.com`，`From` 是组织者；用 Sender 头或 `X-Google-Calendar-Notification` 头识别，公司取 ORGANIZER 域名）也产出面试事件。
 - 本地生成 `.ics` 文件供用户手动导入日历，这不是外部写操作，用于把マイページ预约同步回日历。
