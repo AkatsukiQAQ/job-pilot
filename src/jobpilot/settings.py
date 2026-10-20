@@ -148,6 +148,13 @@ class Settings(BaseSettings):
     def logs_dir(self) -> Path:
         return self.data_dir / "logs"
 
+    @property
+    def eval_dir(self) -> Path:
+        # Labelled mail and run reports: real messages, so never the repo. Created on demand by
+        # the eval commands rather than by ensure_dirs -- an install that never evaluates
+        # anything should not carry an empty directory around.
+        return self.data_dir / "eval"
+
     def effective_tz(self, fallback: str | None = None) -> str:
         return self.tz or fallback or "UTC"
 

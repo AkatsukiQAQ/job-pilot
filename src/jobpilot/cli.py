@@ -31,6 +31,7 @@ from jobpilot.connectors.gmail import readonly_http as gcal_http
 from jobpilot.connectors.gmail import readonly_http as gmail_http
 from jobpilot.connectors.gmail import sync as gmail_api
 from jobpilot.domain import Campaign, CampaignCreate, CampaignKind, SourceHealth
+from jobpilot.evals.cli import eval_app
 from jobpilot.regions import get_region_pack, list_region_packs
 from jobpilot.secrets import (
     ALLOWED_SLOTS,
@@ -117,6 +118,7 @@ app.add_typer(auth_app, name="auth")
 app.add_typer(secrets_app, name="secrets")
 app.add_typer(company_app, name="company")
 app.add_typer(calendar_app, name="calendar")
+app.add_typer(eval_app, name="eval")
 
 
 def _version_callback(value: bool) -> None:
