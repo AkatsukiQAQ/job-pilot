@@ -19,7 +19,8 @@ import { apiMessage } from '@/lib/api';
 import { fmtDate } from '@/lib/format';
 import { useT } from '@/lib/i18n';
 import { useToast } from '@/lib/toast';
-import type { ReviewItem, Track, VerdictIn } from '@/lib/types';
+import { NON_PROCESS_CATEGORIES } from '@/lib/types';
+import type { EmailCategory, ReviewItem, Track, VerdictIn } from '@/lib/types';
 
 const NEW_APPLICATION = 'new';
 
@@ -48,12 +49,14 @@ function Row({
   item,
   tz,
   tracks,
+  categories,
   checked,
   onToggle,
 }: {
   item: ReviewItem;
   tz: string;
   tracks: Track[];
+  categories: EmailCategory[];
   checked: boolean;
   onToggle: (msgId: number, on: boolean) => void;
 }) {
@@ -66,6 +69,7 @@ function Row({
   );
   const [companyName, setCompanyName] = useState(item.company ?? '');
   const [track, setTrack] = useState<Track | ''>('');
+  const [category, setCategory] = useState<EmailCategory>(item.category);
 
   const creating = target === NEW_APPLICATION;
   const chosen = item.candidates.find((c) => String(c.application_id) === target);
@@ -76,6 +80,59 @@ function Row({
     ? (item.candidates.find((c) => c.application_id === item.application_id)?.company ??
       String(item.application_id))
     : t('review.confirm.nowhere');
+  // A newsletter or a system notice is part of no process, so there is nothing to attach it
+  // to. Saying that is a correction in its own right, and a better answer than ignoring it.
+  const needsTarget = !NON_PROCESS_CATEGORIES.includes(category);
+  const missingTarget = needsTarget && creating && !companyName.trim();
+
+  const targetFields = (
+    <>
+      <label className="text-[11px] text-ink-500" htmlFor={`target-${item.msg_id}`}>
+        {t('review.col.target')}
+      </label>
+      <select
+        id={`target-${item.msg_id}`}
+        className={inputClass}
+        style={{ width: 'auto' }}
+        value={target}
+        onChange={(e) => setTarget(e.target.value)}
+      >
+        {item.candidates.map((c) => (
+          <option key={c.application_id} value={String(c.application_id)}>
+            {c.company}
+            {c.role ? ` · ${c.role}` : ''}
+          </option>
+        ))}
+        <option value={NEW_APPLICATION}>{t('review.new_application')}</option>
+      </select>
+      {creating ? (
+        <>
+          <input
+            className={inputClass}
+            style={{ width: 'auto' }}
+            value={companyName}
+            placeholder={t('review.new_application.company')}
+            onChange={(e) => setCompanyName(e.target.value)}
+            aria-label={t('review.new_application.company')}
+          />
+          <select
+            className={inputClass}
+            style={{ width: 'auto' }}
+            value={track}
+            onChange={(e) => setTrack(e.target.value as Track)}
+            aria-label={t('pipeline.form.track')}
+          >
+            <option value="">{t('review.filter.all')}</option>
+            {tracks.map((tr) => (
+              <option key={tr} value={tr}>
+                {t(`track.${tr}`)}
+              </option>
+            ))}
+          </select>
+        </>
+      ) : null}
+    </>
+  );
 
   const send = (body: VerdictIn, done: string) =>
     verdict.mutate(
@@ -115,50 +172,9 @@ function Row({
       </div>
 
       <div className="flex flex-wrap items-center gap-2 pl-7">
-        <label className="text-[11px] text-ink-500" htmlFor={`target-${item.msg_id}`}>
-          {t('review.col.target')}
-        </label>
-        <select
-          id={`target-${item.msg_id}`}
-          className={inputClass}
-          style={{ width: 'auto' }}
-          value={target}
-          onChange={(e) => setTarget(e.target.value)}
-        >
-          {item.candidates.map((c) => (
-            <option key={c.application_id} value={String(c.application_id)}>
-              {c.company}
-              {c.role ? ` · ${c.role}` : ''}
-            </option>
-          ))}
-          <option value={NEW_APPLICATION}>{t('review.new_application')}</option>
-        </select>
-        {creating ? (
-          <>
-            <input
-              className={inputClass}
-              style={{ width: 'auto' }}
-              value={companyName}
-              placeholder={t('review.new_application.company')}
-              onChange={(e) => setCompanyName(e.target.value)}
-              aria-label={t('review.new_application.company')}
-            />
-            <select
-              className={inputClass}
-              style={{ width: 'auto' }}
-              value={track}
-              onChange={(e) => setTrack(e.target.value as Track)}
-              aria-label={t('pipeline.form.track')}
-            >
-              <option value="">{t('review.filter.all')}</option>
-              {tracks.map((tr) => (
-                <option key={tr} value={tr}>
-                  {t(`track.${tr}`)}
-                </option>
-              ))}
-            </select>
-          </>
-        ) : null}
+        {/* While correcting, these same controls live inside the confirm card, so the thing
+            being edited sits next to the button that applies it. */}
+        {correcting ? null : targetFields}
 
         <span className="ml-auto flex gap-2">
           <Button
@@ -211,26 +227,60 @@ function Row({
           <ConfirmCard
             eyebrow={t('review.title')}
             badge={<SourceBadge source="gmail" />}
-            title={t('review.confirm.correct', { target: targetLabel })}
-            before={t('review.confirm.before', { from: currentLabel })}
-            after={t('review.confirm.after', { to: targetLabel })}
-            hint={t('review.confirm.hint')}
+            title={t('review.confirm.correct')}
+            before={t('review.confirm.before', {
+              from: `${t(`category.${item.category}` as never)} · ${currentLabel}`,
+            })}
+            after={t('review.confirm.after', {
+              to: needsTarget
+                ? `${t(`category.${category}` as never)} · ${targetLabel}`
+                : t(`category.${category}` as never),
+            })}
+            hint={missingTarget ? t('review.correct.need_target') : t('review.confirm.hint')}
             busy={verdict.isPending}
-            confirmDisabled={creating && !companyName.trim()}
+            confirmDisabled={missingTarget}
             onCancel={() => setCorrecting(false)}
             onConfirm={() =>
               send(
-                creating
-                  ? {
-                      verdict: 'correct',
-                      company_name: companyName.trim(),
-                      track: track || null,
-                    }
-                  : { verdict: 'correct', application_id: Number(target) },
+                {
+                  verdict: 'correct',
+                  category,
+                  ...(needsTarget
+                    ? creating
+                      ? { company_name: companyName.trim(), track: track || null }
+                      : { application_id: Number(target) }
+                    : {}),
+                },
                 t('review.correct'),
               )
             }
-          />
+          >
+            <div className="flex flex-col gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="text-[11px] text-ink-500" htmlFor={`category-${item.msg_id}`}>
+                  {t('review.correct.category')}
+                </label>
+                <select
+                  id={`category-${item.msg_id}`}
+                  className={inputClass}
+                  style={{ width: 'auto' }}
+                  value={category}
+                  onChange={(e) => setCategory(e.target.value as EmailCategory)}
+                >
+                  {categories.map((c) => (
+                    <option key={c} value={c}>
+                      {t(`category.${c}` as never)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {needsTarget ? (
+                <div className="flex flex-wrap items-center gap-2">{targetFields}</div>
+              ) : (
+                <p className="text-[11px] text-ink-500">{t('review.correct.no_target')}</p>
+              )}
+            </div>
+          </ConfirmCard>
         </div>
       ) : null}
 
@@ -351,6 +401,7 @@ export function ReviewPage() {
               item={item}
               tz={meta.data?.tz ?? 'UTC'}
               tracks={meta.data?.tracks ?? []}
+              categories={meta.data?.categories ?? []}
               checked={selected.has(item.msg_id)}
               onToggle={toggle}
             />

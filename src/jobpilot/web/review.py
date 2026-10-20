@@ -79,6 +79,7 @@ def decide(msg_id: int, body: VerdictIn, conn: Conn, request: Request) -> Review
                 application_id=body.application_id,
                 company_name=body.company_name,
                 track=body.track,
+                category=body.category,
             )
         else:
             review_service.ignore(conn, msg_id, review_threshold=settings.review_threshold)

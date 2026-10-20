@@ -14,6 +14,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from jobpilot.domain import (
+    NON_PROCESS_CATEGORIES,
     STATUS_RANK,
     AliasKind,
     Application,
@@ -28,6 +29,7 @@ from jobpilot.domain import (
     Company,
     CompanyCreate,
     EmailAccount,
+    EmailCategory,
     EmailClassification,
     EmailClassificationCreate,
     EmailMessage,
@@ -1377,6 +1379,27 @@ class ClassificationRepo:
             self.conn.execute(
                 "UPDATE email_classification SET application_id = ?, event_id = ? WHERE msg_id = ?",
                 (application_id, event_id, msg_id),
+            )
+
+    def set_category(
+        self, msg_id: int, *, category: EmailCategory, event_type: EventType | None
+    ) -> None:
+        """Replace what the rules decided this message is, because a human said otherwise.
+
+        Stored rather than kept in the verdict alone: the queue, the search and every later
+        re-read show this row again, and they would all keep showing the wrong reading. Like
+        set_verdict, a targeted UPDATE -- an upsert would rewrite the classifier's own columns.
+        """
+        with transaction(self.conn):
+            self.conn.execute(
+                "UPDATE email_classification SET category = ?, event_type = ?,"
+                " is_job_related = ? WHERE msg_id = ?",
+                (
+                    category.value,
+                    event_type.value if event_type is not None else None,
+                    0 if category in NON_PROCESS_CATEGORIES else 1,
+                    msg_id,
+                ),
             )
 
     def set_verdict(

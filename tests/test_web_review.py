@@ -159,6 +159,38 @@ def test_correct_moves_the_message(
     assert detail["events"][0]["needs_review"] is False
 
 
+def test_correct_can_send_the_right_reading_with_the_target(
+    client: TestClient, db: sqlite3.Connection, settings: Settings, seeded: Campaign
+) -> None:
+    """The page's own use: the rules read the stage wrong and the user says what it was."""
+    target = add_application(db, seeded, "Acme")
+    msg_id = queue_one(db, settings, seeded)
+    r = client.post(
+        f"/api/review/{msg_id}",
+        json={"verdict": "correct", "application_id": target, "category": "rejection"},
+    )
+    assert r.status_code == 200
+    detail = client.get(f"/api/applications/{target}").json()
+    assert [e["event_type"] for e in detail["events"]] == ["rejection"]
+    assert detail["status"] == "rejected"
+
+
+def test_correcting_to_a_newsletter_needs_no_target(
+    client: TestClient, db: sqlite3.Connection, settings: Settings, seeded: Campaign
+) -> None:
+    add_application(db, seeded, "Acme")
+    msg_id = queue_one(db, settings, seeded)
+    r = client.post(f"/api/review/{msg_id}", json={"verdict": "correct", "category": "newsletter"})
+    assert r.status_code == 200
+    assert r.json() == {"count": 0}
+
+
+def test_meta_lists_every_category_the_queue_may_be_corrected_to(client: TestClient) -> None:
+    categories = client.get("/api/meta").json()["categories"]
+    assert "rejection" in categories and "newsletter" in categories
+    assert len(categories) == len(set(categories))
+
+
 def test_correct_without_a_target_is_422(
     client: TestClient, db: sqlite3.Connection, settings: Settings, seeded: Campaign
 ) -> None:

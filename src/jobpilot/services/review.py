@@ -17,13 +17,16 @@ from typing import Any
 
 from jobpilot.classify.rules import RuleSet
 from jobpilot.domain import (
+    CATEGORY_DEFAULT_EVENT,
     KIND_DEFAULT_TRACK,
+    NON_PROCESS_CATEGORIES,
     VERDICT_ACCEPTED,
     VERDICT_CORRECTED,
     VERDICT_REJECTED,
     Application,
     ApplicationCreate,
     Campaign,
+    EmailCategory,
     EmailClassification,
     EmailMessage,
     EventCreate,
@@ -415,13 +418,44 @@ def correct(
     application_id: int | None = None,
     company_name: str | None = None,
     track: Track | None = None,
+    category: EmailCategory | None = None,
 ) -> None:
-    """Move the message to the application it really belongs to."""
-    if application_id is None and not (company_name or "").strip():
-        raise TargetRequired("choose an application or name a company")
+    """Fix what a message is, where it belongs, or both.
+
+    Two axes, because the rules get two different things wrong. They misread a rejection as a
+    scheduling mail (the category), and they hang a message on the wrong company (the target).
+    Correcting only the second left the first wrong forever: the event written here used to
+    take its type from the classification the user is disputing.
+
+    A category that stands for no step -- a newsletter, a system notice -- needs no target at
+    all. Saying so is worth more than ignoring the message: an ignore teaches nothing, while
+    this is recorded as what the message actually was.
+    """
+    classifications = ClassificationRepo(conn)
     with transaction(conn):
         row, message = _pending(conn, msg_id)
+        if category is not None:
+            event_type = CATEGORY_DEFAULT_EVENT[category]
+            classifications.set_category(msg_id, category=category, event_type=event_type)
+            row.category = category
+            row.event_type = event_type
+
+        # A newsletter, a system notice or plain "none of our business" belongs to no process,
+        # so there is nothing to attach it to. Everything else still needs a target, including
+        # the categories that write no event of their own: a result notice on the right
+        # company's timeline is worth a line, and that is what the NOTE fallback is for.
+        needs_target = EmailCategory(row.category) not in NON_PROCESS_CATEGORIES
+        if needs_target and application_id is None and not (company_name or "").strip():
+            raise TargetRequired("choose an application or name a company")
+
         _drop_event(conn, row, review_threshold)
+        if not needs_target:
+            classifications.set_verdict(
+                msg_id, VERDICT_CORRECTED, application_id=None, event_id=None
+            )
+            _credit(conn, row, confirmed=False)
+            return
+
         application = _target_application(
             conn,
             rs=rs,
@@ -439,7 +473,7 @@ def correct(
             review_threshold=review_threshold,
         )
         _learn(conn, rs=rs, row=row, message=message, company_id=application.company_id)
-        ClassificationRepo(conn).set_verdict(
+        classifications.set_verdict(
             msg_id,
             VERDICT_CORRECTED,
             application_id=application.application_id,

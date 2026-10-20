@@ -10,6 +10,7 @@ from pydantic import AwareDatetime, BaseModel, Field, field_validator
 from jobpilot.domain import (
     ApplicationStatus,
     CampaignKind,
+    EmailCategory,
     EventSource,
     EventType,
     Origin,
@@ -36,6 +37,9 @@ def _validate_url(v: str | None) -> str | None:
 class MetaOut(BaseModel):
     statuses: list[str]
     event_types: list[str]
+    # Every value a classification may carry, for the review queue's correction select. The
+    # frontend never writes its own copy of an enum: one changed value would silently diverge.
+    categories: list[str]
     tracks: list[str]
     kinds: list[str]
     region_packs: list[str]
@@ -344,3 +348,6 @@ class VerdictIn(BaseModel):
     application_id: int | None = None
     company_name: str | None = Field(default=None, max_length=200)
     track: Track | None = None
+    # What the message actually is, when the rules read it wrong. Only a correction may carry
+    # it: accepting means the guess was right, so there would be nothing to replace.
+    category: EmailCategory | None = None

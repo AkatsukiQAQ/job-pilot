@@ -17,6 +17,7 @@ from jobpilot.domain import (
     Campaign,
     CampaignCreate,
     CampaignKind,
+    EmailCategory,
     EventSource,
     EventType,
     Origin,
@@ -136,6 +137,7 @@ def meta(request: Request, conn: Conn) -> MetaOut:
     return MetaOut(
         statuses=[s.value for s in ApplicationStatus],
         event_types=[e.value for e in EventType],
+        categories=[c.value for c in EmailCategory],
         tracks=[t.value for t in Track],
         kinds=[k.value for k in CampaignKind],
         region_packs=list_region_packs(),

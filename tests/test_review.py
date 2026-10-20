@@ -17,6 +17,8 @@ from jobpilot.domain import (
     CampaignCreate,
     CampaignKind,
     CompanyCreate,
+    EmailCategory,
+    EventType,
     Origin,
     Track,
 )
@@ -314,6 +316,72 @@ def test_correct_counts_against_the_rule(conn, rs, campaign) -> None:
     assert stored is not None and stored.rule_id
     stats = {r["rule_id"]: r for r in RuleRepo(conn).stats()}
     assert int(stats[stored.rule_id]["n_rejected"] or 0) == 1
+
+
+def test_correct_can_replace_the_reading_itself(conn, rs, campaign) -> None:
+    """The rules called it a scheduling mail; it is a rejection. That is the common correction."""
+    wrong = pending_on_existing(conn, rs, campaign)
+    assert wrong.application_id is not None
+    review.correct(
+        conn,
+        wrong.msg_id,
+        rs=rs,
+        campaign=campaign,
+        review_threshold=THRESHOLD,
+        application_id=wrong.application_id,
+        category=EmailCategory.REJECTION,
+    )
+    events = EventRepo(conn).list_for(wrong.application_id)
+    assert [e.event_type for e in events] == [EventType.REJECTION]
+    stored = ClassificationRepo(conn).get(wrong.msg_id)
+    assert stored is not None
+    # Stored, not just applied: the queue, the search and every later re-read show this row.
+    assert stored.category == EmailCategory.REJECTION
+    assert stored.event_type is EventType.REJECTION
+    application = ApplicationRepo(conn).get(wrong.application_id)
+    assert application is not None and application.auto_status is ApplicationStatus.REJECTED
+
+
+def test_correct_changes_the_reading_and_the_target_at_once(conn, rs, campaign) -> None:
+    wrong = pending_on_existing(conn, rs, campaign)
+    assert wrong.application_id is not None
+    target = seed_application(conn, campaign, "Nimbus Labs")
+    review.correct(
+        conn,
+        wrong.msg_id,
+        rs=rs,
+        campaign=campaign,
+        review_threshold=THRESHOLD,
+        application_id=target,
+        category=EmailCategory.OFFER,
+    )
+    assert EventRepo(conn).list_for(wrong.application_id) == []
+    moved = EventRepo(conn).list_for(target)
+    assert [e.event_type for e in moved] == [EventType.OFFER]
+    application = ApplicationRepo(conn).get(target)
+    assert application is not None and application.auto_status is ApplicationStatus.OFFER
+
+
+def test_correcting_to_a_category_with_no_process_needs_no_target(conn, rs, campaign) -> None:
+    """ "This is a newsletter" is an answer. Unlike ignore, it is recorded as one."""
+    wrong = pending_on_existing(conn, rs, campaign)
+    assert wrong.application_id is not None
+    review.correct(
+        conn,
+        wrong.msg_id,
+        rs=rs,
+        campaign=campaign,
+        review_threshold=THRESHOLD,
+        category=EmailCategory.NEWSLETTER,
+    )
+    assert EventRepo(conn).list_for(wrong.application_id) == []
+    stored = ClassificationRepo(conn).get(wrong.msg_id)
+    assert stored is not None
+    assert stored.category == EmailCategory.NEWSLETTER
+    assert stored.user_verdict == "corrected"
+    assert stored.application_id is None
+    assert stored.is_job_related is False
+    assert review.count_pending(conn) == 0
 
 
 # ---------------------------------------------------------------------------- ignore

@@ -28,6 +28,7 @@ export type EventType =
 export interface Meta {
   statuses: Status[];
   event_types: EventType[];
+  categories: EmailCategory[];
   tracks: Track[];
   kinds: Kind[];
   region_packs: string[];
@@ -250,6 +251,11 @@ export type EmailCategory =
   | 'rejection' | 'withdrawal_ack' | 'portal_update' | 'reminder' | 'event'
   | 'outreach' | 'newsletter' | 'system' | 'other';
 
+/** Categories that are part of no selection process, so a correction to one of them needs no
+ *  application to point at. Mirrors domain.NON_PROCESS_CATEGORIES; the server enforces it
+ *  either way and answers 422 target_required, which the page shows as the reason. */
+export const NON_PROCESS_CATEGORIES: EmailCategory[] = ['newsletter', 'system', 'other'];
+
 export type ReviewReason =
   | 'low_confidence' | 'ambiguous_company' | 'thread_company_conflict' | 'unknown_company'
   | 'no_application' | 'current_employer' | 'unverified_rule' | 'llm_error'
@@ -284,4 +290,6 @@ export interface VerdictIn {
   application_id?: number | null;
   company_name?: string | null;
   track?: Track | null;
+  // What the message really is, when the rules read it wrong. Corrections only.
+  category?: EmailCategory | null;
 }
