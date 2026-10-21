@@ -457,6 +457,22 @@ def test_nothing_in_the_pool_file_carries_a_body(conn, rs, mailbox, eval_dir) ->
     assert all(body not in text for body in bodies)
 
 
+def test_eval_dir_puts_the_files_where_the_flag_says(
+    conn, rs, mailbox, runner, settings: Settings, tmp_path: Path
+) -> None:
+    """One eval set per experiment: the directory is a flag, not a setting."""
+    from jobpilot.cli import app
+
+    elsewhere = tmp_path / "experiment-two"
+    result = runner.invoke(
+        app,
+        ["eval", "sample", "--eval-dir", str(elsewhere), "--no-fetch-bodies", "--random", "3"],
+    )
+    assert result.exit_code == 0, result.output
+    assert (elsewhere / dataset.POOL_FILE).exists()
+    assert not (settings.eval_dir / dataset.POOL_FILE).exists()
+
+
 def test_the_sampler_sees_messages_with_no_classification(conn, rs, mailbox) -> None:
     EmailRepo(conn).upsert(make_record("new1", subject="Untouched", from_addr="x@acme.example"))
     rows = sample.build_pool(conn, rs, n_random=100, per_category=0, n_probe=0, seed=6)

@@ -35,6 +35,17 @@ eval_app = typer.Typer(
     no_args_is_help=True,
 )
 
+# Per-command rather than a setting: an eval set is a working file, and more than one of them is
+# a normal thing to want (one per region pack, one per prompt experiment). Every command takes
+# it, so a second set is a different path on the command line and nothing else.
+EvalDir = Annotated[
+    Path | None,
+    typer.Option(
+        "--eval-dir",
+        help="Where the eval files live. Default: <data dir>/eval. Never put it in the repo.",
+    ),
+]
+
 
 def _fail(message: str, code: int = 1) -> typer.Exit:
     err.print(f"[red]error:[/red] {message}")
@@ -65,8 +76,8 @@ def _tz(conn: sqlite3.Connection, settings: Settings) -> str:
     return "UTC"
 
 
-def _eval_dir(settings: Settings) -> Path:
-    path = settings.eval_dir
+def _eval_dir(settings: Settings, override: Path | None = None) -> Path:
+    path = (override or settings.eval_dir).expanduser()
     path.mkdir(parents=True, exist_ok=True)
     return path
 
@@ -92,10 +103,11 @@ def sample_cmd(
     force: Annotated[
         bool, typer.Option("--force", help="Overwrite an existing pool (labels are kept).")
     ] = False,
+    eval_dir: EvalDir = None,
 ) -> None:
     """Pick the messages to label and write pool.jsonl."""
     settings = _settings()
-    eval_dir = _eval_dir(settings)
+    eval_dir = _eval_dir(settings, eval_dir)
     if (eval_dir / dataset.POOL_FILE).exists() and not force:
         raise _fail(f"{eval_dir / dataset.POOL_FILE} exists; --force to replace it")
     conn = _open(settings)
@@ -155,6 +167,7 @@ def prelabel_cmd(
     redo: Annotated[
         bool, typer.Option("--redo", help="Replace proposals that already exist.")
     ] = False,
+    eval_dir: EvalDir = None,
 ) -> None:
     """Ask a strong model for a first answer on every sampled message.
 
@@ -162,7 +175,7 @@ def prelabel_cmd(
     subject, sender domain and preview. Nothing else leaves the machine.
     """
     settings = _settings()
-    eval_dir = _eval_dir(settings)
+    eval_dir = _eval_dir(settings, eval_dir)
     rows = dataset.load_pool(eval_dir)
     if not rows:
         raise _fail("no pool; run `jobpilot eval sample` first")
@@ -234,10 +247,11 @@ def label_cmd(
     limit: Annotated[
         int | None, typer.Option("--limit", help="Stop after this many labels.")
     ] = None,
+    eval_dir: EvalDir = None,
 ) -> None:
     """Judge the sampled mail yourself. Resumes where you left off; q saves and quits."""
     settings = _settings()
-    eval_dir = _eval_dir(settings)
+    eval_dir = _eval_dir(settings, eval_dir)
     if not (eval_dir / dataset.POOL_FILE).exists():
         raise _fail("no pool; run `jobpilot eval sample` first")
     conn = _open(settings)
@@ -259,10 +273,11 @@ def split_cmd(
     force: Annotated[
         bool, typer.Option("--force", help="Re-split even though a test lock exists.")
     ] = False,
+    eval_dir: EvalDir = None,
 ) -> None:
     """Halve the labelled set into dev and test, stratified, and freeze test."""
     settings = _settings()
-    eval_dir = _eval_dir(settings)
+    eval_dir = _eval_dir(settings, eval_dir)
     if (eval_dir / dataset.LOCK_FILE).exists() and not force:
         raise _fail("a test split is already frozen; --force only if you mean to break it")
     rows = dataset.labelled_pool(eval_dir)
@@ -289,10 +304,11 @@ def run_cmd(
     ] = None,
     pool: Annotated[str | None, typer.Option("--pool", help="random | stratified | probe")] = None,
     name: Annotated[str | None, typer.Option("--name", help="File name for the run.")] = None,
+    eval_dir: EvalDir = None,
 ) -> None:
     """Replay the labelled mail through the production classifier and store the predictions."""
     settings = _settings()
-    eval_dir = _eval_dir(settings)
+    eval_dir = _eval_dir(settings, eval_dir)
     rows = [r for r in dataset.labelled_pool(eval_dir) if r.label is not None]
     if not rows:
         raise _fail("nothing labelled yet")
@@ -357,10 +373,11 @@ def score_cmd(
     save: Annotated[bool, typer.Option("--save/--no-save", help="Write the report to disk.")] = (
         True
     ),
+    eval_dir: EvalDir = None,
 ) -> None:
     """Read a run file and say how it went."""
     settings = _settings()
-    eval_dir = _eval_dir(settings)
+    eval_dir = _eval_dir(settings, eval_dir)
     rows = dataset.load_run(_resolve_run(eval_dir, run_file))
     if not rows:
         raise _fail(f"no rows in {run_file}")
