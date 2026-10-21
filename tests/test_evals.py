@@ -232,6 +232,26 @@ def test_a_subject_in_square_brackets_does_not_break_the_screen(
     assert "[Acme] /bold run failed" in rendered.getvalue()
 
 
+def test_a_pool_survives_the_mailbox_being_rebuilt(conn, rs, mailbox, eval_dir, quiet) -> None:
+    """msg_id is a local autoincrement; a re-sync hands the same mail different ids, so the
+    pool has to resolve by the Gmail id or it silently labels the wrong messages."""
+    rows = sample.build_pool(conn, rs, n_random=3, per_category=0, n_probe=0, seed=9)
+    dataset.save_pool(eval_dir, rows)
+    subjects = {
+        r.gmail_id: conn.execute(
+            "SELECT subject FROM email_message WHERE gmail_id = ?", (r.gmail_id,)
+        ).fetchone()["subject"]
+        for r in rows
+    }
+    # Shift every msg_id, as a wiped-and-refilled database would.
+    conn.execute("PRAGMA foreign_keys=OFF")
+    conn.execute("UPDATE email_message SET msg_id = msg_id + 500")
+    conn.execute("PRAGMA foreign_keys=ON")
+    for row in rows:
+        view = label_mod._View.load(conn, row.gmail_id, {})
+        assert view.subject == subjects[row.gmail_id]
+
+
 def test_every_category_has_a_word_in_every_screen(eval_dir) -> None:
     for lang in words.available_langs():
         screen = words.Words.load(lang)

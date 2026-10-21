@@ -84,11 +84,13 @@ class _View:
     language: str | None = None
 
     @classmethod
-    def load(cls, conn: sqlite3.Connection, msg_id: int, bodies: dict[str, str]) -> _View:
+    def load(cls, conn: sqlite3.Connection, gmail_id: str, bodies: dict[str, str]) -> _View:
+        # By gmail_id, never msg_id: the row id is a local autoincrement that a rebuilt mailbox
+        # hands out again in a different order, which would silently show the wrong mail.
         row = conn.execute(
             "SELECT gmail_id, subject, snippet, from_addr, from_domain, body_text, language"
-            " FROM email_message WHERE msg_id = ?",
-            (msg_id,),
+            " FROM email_message WHERE gmail_id = ?",
+            (gmail_id,),
         ).fetchone()
         if row is None:
             return cls()
@@ -240,7 +242,7 @@ def run_session(
         if limit is not None and result.labelled >= limit:
             break
         row = todo[index]
-        view = _View.load(conn, row.msg_id, bodies)
+        view = _View.load(conn, row.gmail_id, bodies)
         _render(
             console,
             row,

@@ -247,8 +247,8 @@ def _request_for(conn: sqlite3.Connection, row: PoolRow) -> Any:
 
     found = conn.execute(
         "SELECT subject_public, snippet_public, from_domain, language"
-        " FROM email_message WHERE msg_id = ?",
-        (row.msg_id,),
+        " FROM email_message WHERE gmail_id = ?",
+        (row.gmail_id,),
     ).fetchone()
     if found is None:
         return None

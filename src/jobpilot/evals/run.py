@@ -141,7 +141,9 @@ def replay(
     for row in rows:
         if row.label is None:
             continue
-        message: EmailMessage | None = messages.get(row.msg_id)
+        # Resolved by gmail_id: msg_id is a local autoincrement, so a pool sampled before a
+        # rebuild would quietly line up against different mail after one.
+        message: EmailMessage | None = messages.get_by_gmail_id(row.account_id, row.gmail_id)
         if message is None:
             continue
         if wrapper is not None:
@@ -157,7 +159,7 @@ def replay(
         out.append(
             RunRow(
                 gmail_id=row.gmail_id,
-                msg_id=row.msg_id,
+                msg_id=message.msg_id,
                 pool=row.pool,
                 split=row.split,
                 truth=row.label.category,
