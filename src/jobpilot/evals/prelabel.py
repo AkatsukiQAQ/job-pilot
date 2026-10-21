@@ -17,7 +17,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from jobpilot.classify.backends import prompt
-from jobpilot.classify.backends.anthropic import API_HOST, API_URL, API_VERSION, MAX_TOKENS
+from jobpilot.classify.backends.anthropic import API_HOST, API_URL, API_VERSION
 from jobpilot.classify.backends.http import post_json
 from jobpilot.classify.triage import (
     BACKEND_ANTHROPIC,
@@ -28,6 +28,12 @@ from jobpilot.classify.triage import (
 from jobpilot.evals.dataset import Proposal
 
 DEFAULT_MODEL = f"{BACKEND_ANTHROPIC}:claude-opus-5-5"
+
+# Deliberately not the triager's 200. On the models worth pre-labelling with, thinking is always
+# on and is billed out of the same ceiling, so a cap tuned for a cheap one-line answer can be
+# spent entirely on reasoning -- the reply then parses as nothing and the call is billed anyway.
+# Output is billed per token actually produced, so a loose ceiling costs nothing when unused.
+MAX_TOKENS = 1500
 
 
 @dataclass(frozen=True)
