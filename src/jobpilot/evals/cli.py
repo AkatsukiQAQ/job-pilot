@@ -15,7 +15,7 @@ import typer
 from rich.console import Console
 
 from jobpilot.classify.rules import load_rules
-from jobpilot.classify.triage import ConfigError
+from jobpilot.classify.triage import BACKEND_ANTHROPIC, ConfigError
 from jobpilot.evals import dataset, prelabel, sample, score
 from jobpilot.evals import label as label_mod
 from jobpilot.evals import run as run_mod
@@ -168,8 +168,17 @@ def prelabel_cmd(
         raise _fail("no pool; run `jobpilot eval sample` first")
     conn = _open(settings)
     secrets = build_secret_store(settings)
-    backend, _ = prelabel.split_spec(model)
-    key = secrets.get("anthropic_api_key" if backend == "anthropic" else "openai_api_key")
+    # Checked before the first call, not during: a typo in the model id should cost nothing.
+    try:
+        backend, _ = prelabel.split_spec(model)
+    except ConfigError as e:
+        raise _fail(str(e)) from e
+    hosted = backend == BACKEND_ANTHROPIC
+    key = secrets.get("anthropic_api_key" if hosted else "openai_api_key")
+    if hosted and not key:
+        raise _fail("store a key with `jobpilot secrets set anthropic_api_key`")
+    if not hosted and not settings.llm_base_url:
+        raise _fail("set JOBPILOT_LLM_BASE_URL=<http://host:port/v1> to use a local model")
 
     todo = [r for r in rows if redo or r.proposal is None]
     if limit is not None:
