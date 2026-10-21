@@ -11,6 +11,12 @@ Three properties are worth more here than any feature:
   domain, preview); the screen also shows the raw body when it is on disk. Where those two
   disagree is where the eval set earns its keep, so the proposal is always shown as a suggestion
   and never pre-selected.
+
+Two verdicts are on screen at once and they are not the same thing. The *system verdict* is what
+the shipped pipeline decided when the mail was synced -- the thing under test. The *suggestion*
+is what the strong model proposed during pre-labelling. ``k`` keeps the first, ``enter`` takes
+the second, and a category key overrules both; which one a label came from is recorded, so "how
+often was the system already right" is a query rather than a guess.
 """
 
 from __future__ import annotations
@@ -24,20 +30,24 @@ from zoneinfo import ZoneInfo
 
 import click
 from rich.console import Console
+from rich.markup import escape
 
 from jobpilot.domain import EmailCategory
 from jobpilot.evals.dataset import (
     LABEL_FILE,
     Label,
+    LabelSource,
     PoolRow,
     append_jsonl,
     load_bodies,
     load_labels,
     load_pool,
 )
+from jobpilot.evals.words import FALLBACK_LANG, Words
 
 # Keys reserved for the loop itself; every other printable key may name a category.
 ACCEPT = "\r"
+KEEP_KEY = "k"  # label it with what the system already decided
 COMPANY_KEY = "c"
 NOTE_KEY = "n"
 SKIP_KEY = "s"
@@ -45,7 +55,9 @@ UNDO_KEY = "u"
 QUIT_KEY = "q"
 PAGE_KEY = " "
 HELP_KEY = "?"
-_RESERVED = frozenset({COMPANY_KEY, NOTE_KEY, SKIP_KEY, UNDO_KEY, QUIT_KEY, PAGE_KEY, HELP_KEY})
+_RESERVED = frozenset(
+    {KEEP_KEY, COMPANY_KEY, NOTE_KEY, SKIP_KEY, UNDO_KEY, QUIT_KEY, PAGE_KEY, HELP_KEY}
+)
 
 BODY_PAGE = 900
 
@@ -102,6 +114,7 @@ def _render(
     console: Console,
     row: PoolRow,
     view: _View,
+    words: Words,
     *,
     position: tuple[int, int],
     page: int,
@@ -111,47 +124,65 @@ def _render(
 ) -> None:
     console.clear()
     done, total = position
-    prior = row.prior
-    prior_text = (
-        f"{prior.category} ({prior.confidence:.2f}, {prior.method})"
-        if prior.category is not None and prior.confidence is not None
-        else "unclassified"
-    )
     console.print(
         f"[bold]{done + 1}/{total}[/bold]  pool=[cyan]{row.pool}[/cyan]"
-        f"  now: [yellow]{prior_text}[/yellow]"
+        f"  [dim]{words.text('date')} {_local_date(row.internal_date_ms, tz)}"
+        f"  {words.text('sender')} {escape(view.from_addr or '?')}"
+        f"  {words.text('language')} {view.language or '?'}[/dim]"
     )
-    console.print(
-        f"[dim]{_local_date(row.internal_date_ms, tz)}  {view.from_addr or '?'}"
-        f"  lang={view.language or '?'}[/dim]"
-    )
-    console.print(f"[bold]Subj[/bold] {view.subject or '(none)'}")
+    console.print(f"[bold]{words.text('subject')}[/bold] {escape(view.subject) or '-'}")
     if view.snippet:
-        console.print(f"[bold]Snip[/bold] {view.snippet[:300]}")
+        console.print(f"[bold]{words.text('snippet')}[/bold] {escape(view.snippet[:300])}")
     if view.body:
         chunk = view.body[page * BODY_PAGE : (page + 1) * BODY_PAGE]
-        more = " [dim](space for more)[/dim]" if len(view.body) > (page + 1) * BODY_PAGE else ""
-        console.print(f"[bold]Body[/bold] {chunk}{more}")
+        more = (
+            f" [dim]({words.text('body_more')})[/dim]"
+            if len(view.body) > (page + 1) * BODY_PAGE
+            else ""
+        )
+        console.print(f"[bold]{words.text('body')}[/bold] {escape(chunk)}{more}")
     else:
-        console.print("[dim]Body not fetched (sample --fetch-bodies gets it)[/dim]")
+        console.print(f"[dim]{words.text('body_missing')}[/dim]")
+
+    # The two verdicts, each next to the key that takes it. They are different claims: one is
+    # the pipeline being measured, the other is the pre-labeller's opinion.
+    console.print()
+    prior = row.prior
+    if prior.category is not None:
+        confidence = f"{prior.confidence:.2f}" if prior.confidence is not None else "-"
+        console.print(
+            f"[yellow]{words.text('current')}[/yellow]  {escape(words.named(prior.category))}"
+            f"  {confidence}  {prior.method or '-'}"
+            f"   [dim]<- {words.text('keep_hint')}[/dim]"
+        )
+    else:
+        console.print(f"[dim]{words.text('current_none')}[/dim]")
     if row.proposal is not None:
         p = row.proposal
+        company_text = f"  {words.text('company')}={escape(p.company)}" if p.company else ""
         console.print(
-            f"[green]Proposal[/green] {p.category} {p.confidence:.2f}"
-            f"  company={p.company or '-'}  {p.reason}"
+            f"[green]{words.text('proposal')}[/green]  {escape(words.named(p.category))}"
+            f"  {p.confidence:.2f}{company_text}  [dim]{escape(p.reason)}[/dim]"
+            f"   [dim]<- {words.text('accept_hint')}[/dim]"
         )
-        console.print("[dim]enter=accept proposal[/dim]", end="  ")
+    else:
+        console.print(f"[dim]{words.text('proposal_none')}[/dim]")
     if company or note:
-        console.print(f"[magenta]pending[/magenta] company={company or '-'} note={note or '-'}")
+        console.print(
+            f"[magenta]{words.text('pending')}[/magenta]"
+            f"  {words.text('company')}={escape(company or '-')}  {escape(note or '-')}"
+        )
+
+    console.print()
+    console.print(_keys_line(words))
     console.print(
-        f"[dim]{COMPANY_KEY}=company {NOTE_KEY}=note {SKIP_KEY}=skip"
-        f" {UNDO_KEY}=undo {QUIT_KEY}=quit {HELP_KEY}=keys[/dim]"
+        f"[dim]{words.text('key_company')}  {words.text('key_note')}  {words.text('key_skip')}"
+        f"  {words.text('key_undo')}  {words.text('key_quit')}  {words.text('key_help')}[/dim]"
     )
-    console.print(_keys_line())
 
 
-def _keys_line() -> str:
-    parts = [f"[cyan]{key}[/cyan] {category.value}" for key, category in KEYS.items()]
+def _keys_line(words: Words) -> str:
+    parts = [f"[cyan]{key}[/cyan] {words.category(category)}" for key, category in KEYS.items()]
     lines: list[str] = []
     for i in range(0, len(parts), 5):
         lines.append("  ".join(parts[i : i + 5]))
@@ -179,6 +210,7 @@ def run_session(
     eval_dir: Path,
     *,
     console: Console,
+    words: Words | None = None,
     tz: str = "UTC",
     limit: int | None = None,
     getkey: Any = None,
@@ -189,6 +221,7 @@ def run_session(
     ``click.getchar``, which reads one key without waiting for a newline.
     """
     read_key = getkey or click.getchar
+    words = words or Words.load(FALLBACK_LANG)
     pool = load_pool(eval_dir)
     bodies = load_bodies(eval_dir)
     labels = load_labels(eval_dir)
@@ -212,6 +245,7 @@ def run_session(
             console,
             row,
             view,
+            words,
             position=(done_before + index, len(pool)),
             page=page,
             note=note,
@@ -225,7 +259,7 @@ def run_session(
             page = page + 1 if view.body and (page + 1) * BODY_PAGE < len(view.body) else 0
             continue
         if key == HELP_KEY:
-            console.print(_keys_line())
+            console.print(_keys_line(words))
             read_key()
             continue
         if key == UNDO_KEY:
@@ -244,23 +278,28 @@ def run_session(
             note, company, page = "", None, 0
             continue
         if key == COMPANY_KEY:
-            company = _ask_text(console, "company (blank = unknown):") or None
+            company = _ask_text(console, words.text("ask_company")) or None
             continue
         if key == NOTE_KEY:
-            note = _ask_text(console, "note:")
+            note = _ask_text(console, words.text("ask_note"))
             continue
 
         category: EmailCategory | None = None
-        accepted = False
+        source: LabelSource = "manual"
         if key in {ACCEPT, "\n"} and row.proposal is not None:
             category = EmailCategory(row.proposal.category)
-            accepted = True
+            source = "proposal"
+        elif key == KEEP_KEY and row.prior.category is not None:
+            # "The system already had it right" is a verdict of its own, and the one that makes
+            # the baseline measurable -- it must cost one key, not a hunt through the legend.
+            category = EmailCategory(row.prior.category)
+            source = "prior"
         elif key in KEYS:
             category = KEYS[key]
         if category is None:
             continue
 
-        if company is None and accepted and row.proposal is not None:
+        if company is None and source == "proposal" and row.proposal is not None:
             company = row.proposal.company
         labelled = row.model_copy(
             update={
@@ -268,7 +307,7 @@ def run_session(
                     category=category,
                     company=company,
                     note=note,
-                    accepted_proposal=accepted,
+                    source=source,
                 )
             }
         )

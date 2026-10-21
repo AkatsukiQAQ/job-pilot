@@ -1,0 +1,52 @@
+version: 1
+# The labelling screen, in Chinese. Kept out of the Python because core code may not carry CJK
+# literals (tests/test_regions.py::test_core_code_has_no_cjk_literals); the category wording is
+# the same as the web UI's zh dictionary so one name means one thing everywhere.
+categories:
+  application_ack: 报名已受理
+  viewed: 简历被查看
+  screening_pass: 书类通过
+  assessment_invite: 笔试或课题
+  scheduling_request: 日程调整
+  interview_confirmed: 面试已确定
+  result_notice: 选考结果通知
+  offer: Offer
+  offer_docs: 入职手续
+  rejection: 落选
+  withdrawal_ack: 辞退已受理
+  portal_update: 门户待查看
+  reminder: 提醒
+  event: 说明会活动
+  outreach: 主动联系
+  newsletter: 群发邮件
+  system: 系统通知
+  other: 其他
+screen:
+  date: 时间
+  sender: 发件
+  language: 语言
+  subject: 主题
+  snippet: 摘要
+  body: 正文
+  body_more: 空格翻页
+  body_missing: 正文未抓取（sample --fetch-bodies 可以补）
+  current: 系统现判
+  current_none: 系统没有判断
+  proposal: 模型建议
+  proposal_none: 模型没有给建议
+  keep_hint: 按 k 保持现判
+  accept_hint: 按回车采纳建议
+  company: 公司
+  pending: 本条待写入
+  key_company: c 改公司
+  key_note: n 备注
+  key_skip: s 跳过
+  key_undo: u 撤销上一条
+  key_quit: q 保存退出
+  key_help: "? 键位"
+  ask_company: 公司名（留空表示不知道）：
+  ask_note: 备注：
+  done: 已标注
+  skipped: 跳过
+  undone: 撤销
+  remaining: 剩余

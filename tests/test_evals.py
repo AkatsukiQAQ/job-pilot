@@ -18,7 +18,7 @@ from rich.console import Console
 from jobpilot.classify.rules import load_rules, rule_rows
 from jobpilot.classify.triage import ConfigError, TriageRequest, TriageVerdict
 from jobpilot.domain import EmailCategory
-from jobpilot.evals import dataset, prelabel, sample, score
+from jobpilot.evals import dataset, prelabel, sample, score, words
 from jobpilot.evals import label as label_mod
 from jobpilot.evals import run as run_mod
 from jobpilot.evals.dataset import Label, Pool, PoolRow, Prior, Proposal, RunRow
@@ -179,10 +179,10 @@ def test_a_session_appends_one_line_per_verdict(conn, mailbox, eval_dir, quiet) 
     labels = dataset.load_labels(eval_dir)
     assert labels["en1"].label is not None
     assert labels["en1"].label.category is EmailCategory.REJECTION  # accepted the proposal
-    assert labels["en1"].label.accepted_proposal is True
+    assert labels["en1"].label.source == "proposal"
     assert labels["en2"].label is not None
     assert labels["en2"].label.category is EmailCategory.NEWSLETTER
-    assert labels["en2"].label.accepted_proposal is False
+    assert labels["en2"].label.source == "manual"
 
 
 def test_a_session_resumes_where_it_stopped(conn, mailbox, eval_dir, quiet) -> None:
@@ -203,6 +203,47 @@ def test_undo_takes_a_verdict_back(conn, mailbox, eval_dir, quiet) -> None:
     labels = dataset.load_labels(eval_dir)
     assert set(labels) == {"en1", "en2"}  # the undone one was labelled again afterwards
     assert len(dataset.read_jsonl(eval_dir / dataset.LABEL_FILE)) == 4  # log, not table
+
+
+def test_keeping_the_system_verdict_takes_one_key(conn, mailbox, eval_dir, quiet) -> None:
+    """The baseline has to be cheap to record, or it never gets recorded."""
+    _pool(eval_dir, [("en1", mailbox[0], "random")])
+    result = label_mod.run_session(conn, eval_dir, console=quiet, getkey=Keys(label_mod.KEEP_KEY))
+    assert result.labelled == 1
+    label = dataset.load_labels(eval_dir)["en1"].label
+    assert label is not None
+    assert label.category is EmailCategory.OTHER  # the prior in _pool(), not the proposal
+    assert label.source == "prior"
+
+
+def test_a_subject_in_square_brackets_does_not_break_the_screen(
+    conn, mailbox, eval_dir, quiet
+) -> None:
+    """Mail is data, not markup: '[GitHub] ...' subjects are common and rich would eat them."""
+    emails = EmailRepo(conn)
+    msg_id, _ = emails.upsert(
+        make_record("sq1", subject="[Acme] /bold run failed", from_addr="ci@acme.example")
+    )
+    _pool(eval_dir, [("sq1", msg_id, "random")])
+    rendered = io.StringIO()
+    label_mod.run_session(
+        conn, eval_dir, console=Console(file=rendered, width=120), getkey=Keys("s")
+    )
+    assert "[Acme] /bold run failed" in rendered.getvalue()
+
+
+def test_every_category_has_a_word_in_every_screen(eval_dir) -> None:
+    for lang in words.available_langs():
+        screen = words.Words.load(lang)
+        missing = [c.value for c in EmailCategory if c.value not in screen.categories]
+        assert missing == [], (lang, missing)
+        assert screen.named(EmailCategory.REJECTION).endswith("(rejection)")
+
+
+def test_an_unknown_language_falls_back_rather_than_crashing() -> None:
+    screen = words.Words.load("klingon")
+    assert screen.category(EmailCategory.REJECTION) == "rejected"  # the English file
+    assert screen.text("current") == "system says"
 
 
 def test_a_half_written_line_is_not_fatal(eval_dir) -> None:
@@ -445,7 +486,7 @@ def test_a_prelabel_spec_must_name_a_backend() -> None:
 
 def test_the_label_keys_cover_every_category() -> None:
     assert set(label_mod.KEYS.values()) == set(EmailCategory)
-    assert not set(label_mod.KEYS) & {"c", "n", "s", "u", "q", " ", "?"}
+    assert not set(label_mod.KEYS) & {"k", "c", "n", "s", "u", "q", " ", "?"}
 
 
 def test_nothing_in_the_pool_file_carries_a_body(conn, rs, mailbox, eval_dir) -> None:

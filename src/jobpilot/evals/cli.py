@@ -8,6 +8,7 @@ comment.
 from __future__ import annotations
 
 import sqlite3
+import sys
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -19,6 +20,7 @@ from jobpilot.classify.triage import BACKEND_ANTHROPIC, ConfigError
 from jobpilot.evals import dataset, prelabel, sample, score
 from jobpilot.evals import label as label_mod
 from jobpilot.evals import run as run_mod
+from jobpilot.evals import words as words_mod
 from jobpilot.evals.dataset import PoolRow
 from jobpilot.regions import get_region_pack, list_region_packs
 from jobpilot.secrets import build_secret_store
@@ -74,6 +76,23 @@ def _tz(conn: sqlite3.Connection, settings: Settings) -> str:
     if campaign is not None and campaign.region_pack in list_region_packs():
         return get_region_pack(campaign.region_pack).default_tz
     return "UTC"
+
+
+def _warn_if_unreadable(words: words_mod.Words) -> None:
+    """Say so before the first screen, not after a hundred question marks.
+
+    A console still on a legacy code page silently replaces whatever it cannot encode, which
+    looks like a broken tool rather than a terminal setting.
+    """
+    encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
+    sample = "".join(words.categories.values())
+    try:
+        sample.encode(encoding)
+    except (UnicodeEncodeError, LookupError):
+        err.print(
+            f"[yellow]warning:[/yellow] this console is {encoding}, which cannot show the"
+            f" {words.lang} screen. Set PYTHONUTF8=1 (or `chcp 65001`), or use --lang en."
+        )
 
 
 def _eval_dir(settings: Settings, override: Path | None = None) -> Path:
@@ -247,20 +266,31 @@ def label_cmd(
     limit: Annotated[
         int | None, typer.Option("--limit", help="Stop after this many labels.")
     ] = None,
+    lang: Annotated[
+        str, typer.Option("--lang", help="Screen language: one of evals/data/screen.<lang>.yaml.")
+    ] = "zh",
     eval_dir: EvalDir = None,
 ) -> None:
-    """Judge the sampled mail yourself. Resumes where you left off; q saves and quits."""
+    """Judge the sampled mail yourself. Resumes where you left off; q saves and quits.
+
+    Two verdicts are shown per message and they answer different questions: what the pipeline
+    decided at sync time (k keeps it) and what the pre-labeller proposed (enter takes it).
+    """
     settings = _settings()
     eval_dir = _eval_dir(settings, eval_dir)
     if not (eval_dir / dataset.POOL_FILE).exists():
         raise _fail("no pool; run `jobpilot eval sample` first")
+    if lang not in words_mod.available_langs():
+        raise _fail(f"no screen for {lang!r}; have: {', '.join(words_mod.available_langs())}")
+    words = words_mod.Words.load(lang)
+    _warn_if_unreadable(words)
     conn = _open(settings)
     result = label_mod.run_session(
-        conn, eval_dir, console=console, tz=_tz(conn, settings), limit=limit
+        conn, eval_dir, console=console, words=words, tz=_tz(conn, settings), limit=limit
     )
     console.print(
-        f"labelled {result.labelled}, skipped {result.skipped}, undone {result.undone},"
-        f" {result.remaining} left"
+        f"{words.text('done')} {result.labelled}, {words.text('skipped')} {result.skipped},"
+        f" {words.text('undone')} {result.undone}, {words.text('remaining')} {result.remaining}"
     )
 
 

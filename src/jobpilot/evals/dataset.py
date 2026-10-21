@@ -23,6 +23,7 @@ from jobpilot.domain import EmailCategory
 Pool = Literal["random", "stratified", "probe"]
 Split = Literal["dev", "test"]
 Variant = Literal["subject", "snippet", "body"]
+LabelSource = Literal["manual", "proposal", "prior"]
 
 POOL_FILE = "pool.jsonl"
 LABEL_FILE = "labels.jsonl"
@@ -61,12 +62,18 @@ class Proposal(BaseModel):
 
 
 class Label(BaseModel):
-    """The human verdict. ``accepted_proposal`` is kept so disagreement can be measured later."""
+    """The human verdict, and where it came from.
+
+    ``source`` is the cheap half of two measurements: ``prior`` counts the times the shipped
+    pipeline was already right (the baseline, confirmed by a human rather than assumed), and
+    ``proposal`` counts the times the pre-labeller was. ``manual`` is the interesting rest --
+    the mail neither of them read correctly.
+    """
 
     category: EmailCategory
     company: str | None = None
     note: str = ""
-    accepted_proposal: bool = False
+    source: LabelSource = "manual"
     labelled_at: str = Field(default_factory=now_iso)
 
 
@@ -275,6 +282,7 @@ __all__ = [
     "RUN_DIR",
     "BodyRow",
     "Label",
+    "LabelSource",
     "Pool",
     "PoolRow",
     "Prior",

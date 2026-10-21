@@ -1,0 +1,51 @@
+version: 1
+# The labelling screen, in English. Same keys as every other screen.<lang>.yaml; a missing key
+# falls back to this file, and a missing file falls back to the category id itself.
+categories:
+  application_ack: application received
+  viewed: resume viewed
+  screening_pass: screening passed
+  assessment_invite: test or assignment
+  scheduling_request: pick a time
+  interview_confirmed: interview fixed
+  result_notice: result announced
+  offer: offer
+  offer_docs: onboarding papers
+  rejection: rejected
+  withdrawal_ack: withdrawal accepted
+  portal_update: check the portal
+  reminder: reminder
+  event: briefing or event
+  outreach: recruiter reaching out
+  newsletter: bulk mail
+  system: service notice
+  other: nothing to do with it
+screen:
+  date: date
+  sender: from
+  language: lang
+  subject: subj
+  snippet: snip
+  body: body
+  body_more: space for more
+  body_missing: body not fetched (sample --fetch-bodies gets it)
+  current: system says
+  current_none: the system has no verdict
+  proposal: model suggests
+  proposal_none: the model made no suggestion
+  keep_hint: k keeps the system verdict
+  accept_hint: enter takes the suggestion
+  company: company
+  pending: pending on this one
+  key_company: c company
+  key_note: n note
+  key_skip: s skip
+  key_undo: u undo
+  key_quit: q save and quit
+  key_help: "? keys"
+  ask_company: "company (blank = unknown):"
+  ask_note: "note:"
+  done: labelled
+  skipped: skipped
+  undone: undone
+  remaining: left
