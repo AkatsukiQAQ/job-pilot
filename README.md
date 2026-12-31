@@ -12,7 +12,7 @@
 
 A local-first personal job-hunting workbench with read-only access to external sources, an AI chat and a memory layer.
 
-> Status (2026-09-21): the skeleton, the tracking schema and the read-only Google connector are done. **Step 1, the basic web board with manual entry, has been accepted** after two rounds of UAT, covering edit / delete, event cards, and the board's to-do and overdue groups. Next: step 2a, Gmail integration (branch `step2a-gmail`). See [docs/ROADMAP.md](docs/ROADMAP.md) for the order of work.
+> Status (2026-12-31): the web board with manual entry, read-only Gmail and Google Calendar sync, rule-based mail classification with an optional LLM triager (off by default), the review queue, and the evaluation tools for classification are in `main`. Mail now falls into six categories, and each application is tracked as a list of selection steps. Next: a UI redesign, then LinkedIn export import and the interview page. Chat, job search and the memory layer have not been started. See [docs/ROADMAP.md](docs/ROADMAP.md) for the order of work.
 
 ## What it does
 
