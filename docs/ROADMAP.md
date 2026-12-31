@@ -119,9 +119,11 @@
 
 ## 第 5 步 · 记忆 v1
 
-用户档案设计讨论（D17）先定稿。迁移 0006：`profile_facts / company_intel / profile_snapshot / extraction_runs / memory_fts`；`memory/{facts,render}.py`；取代逻辑与过期默认值；MCP 工具 `get_profile / search_memory / propose_memory_fact`；引导问卷（按 `campaign.kind`）、LinkedIn Job Seeker Preferences、ChatGPT / Claude 对话导出（`jobpilot import chat`）→ 同一抽取管线 → 记忆收件箱页；每轮对话后 `MemoryExtraction` 提议（D15 例外可自动生效）；会话摘要。
+用户档案设计讨论（D17）先定稿。迁移 0006：`profile_facts / company_intel / profile_snapshot / extraction_runs / memory_fts` 与**经历库**三张表（机构 → 经历 → 成果，D32，机构表独立于 `company`）；`memory/{facts,render}.py`；取代逻辑与过期默认值；MCP 工具 `get_profile / search_memory / propose_memory_fact`；引导问卷（按 `campaign.kind`）、LinkedIn Job Seeker Preferences、ChatGPT / Claude 对话导出（`jobpilot import chat`）→ 同一抽取管线 → 记忆收件箱页（经历类候选事实确认后写入经历库）；每轮对话后 `MemoryExtraction` 提议（D15 例外可自动生效）；会话摘要。网页：记忆收件箱页、经历库页（按机构分组编辑）、「导出经历库」按钮（Markdown 下载，供贴给外部 AI 写简历）。
 
-退出：说「希望年収は 600 万以上、東京勤務、リモート可が理想」产生三条候选事实；确认后 `get_profile()` 返回；再说不同年薪后旧事实被取代且 `valid_to` 有值。
+退出：说「希望年収は 600 万以上、東京勤務、リモート可が理想」产生三条候选事实；确认后 `get_profile()` 返回；再说不同年薪后旧事实被取代且 `valid_to` 有值。聊天里说「我在 Acme 实习时做过 X」→ 收件箱候选 → 确认后出现在经历库对应机构下 → 导出的 Markdown 含这一条。
+
+后续（第 5 步之后单独排期）：按目标岗位生成特化简历（挑选并改写相关经历，多版本）。
 
 ## 第 6 步 · 学习循环与加固
 
