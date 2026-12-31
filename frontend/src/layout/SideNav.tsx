@@ -102,7 +102,7 @@ export function SideNav() {
         </div>
         {collapsed ? null : (
           <div className="mt-1 min-w-0">
-            <div className="hand text-xl leading-[1.05] text-ink-900">MITA JobPilot</div>
+            <div className="hand text-xl leading-[1.05] text-ink-900">AcruX JobPilot</div>
             <div className="-mt-0.5 text-[10px] font-semibold uppercase leading-tight tracking-[0.12em] text-ink-500">
               {t('brand.tagline')}
             </div>

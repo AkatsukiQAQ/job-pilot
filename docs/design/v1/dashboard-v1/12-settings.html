@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- Mita JobPilot · C-1 原型 · 自包含单文件（tokens.css v0.1 已内联；字体 Google Fonts；界面运行时 React 经 CDN 加载） -->
+<!-- AcruX JobPilot · C-1 原型 · 自包含单文件（tokens.css v0.1 已内联；字体 Google Fonts；界面运行时 React 经 CDN 加载） -->
 <html lang="zh">
 <head>
 <meta charset="utf-8">
@@ -1920,7 +1920,7 @@
 </script>
 <style id="tokens">
 /* tokens.runtime.css — 由 tokens.css 机械转换（@theme → :root，@keyframes 提到顶层），供原型直接加载。正式工程只用 tokens.css。 */
-/* Mita JobPilot · tokens.css · v0.1
+/* AcruX JobPilot · tokens.css · v0.1
  * Tailwind v4 @theme。第 5 节 MITA Finance 原 token 逐字沿用；JobPilot 新增以「── 新增」标出。
  * 用法：在入口 CSS 中先引入 Tailwind，再引入 ./tokens.css
  * 暗色：<html data-theme="dark">（放在 html 上）。 */
@@ -2339,7 +2339,7 @@ body{overflow-x:auto}
 
 </style>
 <script>
-// Mita JobPilot · 原型共享模块 v2（第一版 · 全手动录入）：三语字典 · 示例数据 · Lucide 图标 · 通用计算
+// AcruX JobPilot · 原型共享模块 v2（第一版 · 全手动录入）：三语字典 · 示例数据 · Lucide 图标 · 通用计算
 // 经典脚本，挂到 window.JP；加载完成后派发 jp-ready 事件。
 window.JP = (function () {
 const LANGS = ['zh', 'ja', 'en'];
@@ -2366,7 +2366,7 @@ sec_upcoming:['后续面试','今後の面接','Upcoming interviews'],sub_confir
 pending_time:['时间待确认','時間は未確認','Time unconfirmed'],pending_link:['会议链接待确认','会議リンクは未確認','Meeting link unconfirmed'],pending_tool:['工具待确认','ツールは未確認','Tool unconfirmed'],
 online:['线上','オンライン','Online'],onsite:['线下','対面','On-site'],
 sec_recent:['最近变化','最近の変化','Recent changes'],confidence:['置信度','信頼度','Confidence'],review_tag:['待复核','要レビュー','Needs review'],act_accept:['接受','承認','Accept'],act_fix:['修正…','修正…','Correct…'],confirmed_by_user:['已人工确认','手動で確認済み','Confirmed manually'],
-sec_tips:['Mita 的提醒','Mita からのメモ','Notes from Mita'],coming_soon:['即将推出','近日公開','Coming soon'],
+sec_tips:['AcruX 的提醒','AcruX からのメモ','Notes from AcruX'],coming_soon:['即将推出','近日公開','Coming soon'],
 coming_soon_tips:['第一版尚未接入 AI 提醒','初版では AI メモは未対応','AI notes are not part of this first version'],
 coming_soon_sources:['第一版尚未接入 Gmail · Calendar','初版では Gmail · Calendar は未接続','Gmail · Calendar are not connected in this first version'],
 sec_dist:['状态分布','ステータス分布','Status distribution'],apps_unit:['条申请','件の選考','applications'],by_display:['按显示状态计','表示ステータスで集計','by displayed status'],
@@ -2591,7 +2591,7 @@ window.dispatchEvent(new Event('jp-ready'));
   <aside style="border-right:1px solid var(--color-cream-200);padding:16px;display:flex;flex-direction:column;gap:2px;position:sticky;top:0;height:100vh">
     <a href="01-dashboard.html" style="display:flex;align-items:center;gap:10px;padding:4px 8px 18px;color:inherit">
       <span style="width:48px;height:48px;display:grid;place-items:center;flex-shrink:0"><svg width="40" height="40" viewBox="0 0 40 40" fill="none" stroke="var(--color-ink-900)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 3.5C29 3 36.5 10 36.5 19.5S29.5 36.5 20 36.5 3.5 29.5 3.5 20 11 4 20 3.5"></path><path d="M12 27 14.5 13l5.5 9 5.5-9L28 27" stroke="var(--color-accent-amber)" stroke-width="2.2"></path></svg></span>
-      <span style="display:flex;flex-direction:column;line-height:1.05"><span class="hand" style="font-size:20px;color:var(--color-ink-900)">Mita JobPilot</span><span style="font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:.12em;color:var(--color-ink-500);margin-top:4px">{{ t.brand_sub }}</span></span>
+      <span style="display:flex;flex-direction:column;line-height:1.05"><span class="hand" style="font-size:20px;color:var(--color-ink-900)">AcruX JobPilot</span><span style="font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:.12em;color:var(--color-ink-500);margin-top:4px">{{ t.brand_sub }}</span></span>
     </a>
     <div style="font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.12em;color:var(--color-ink-500);padding:6px 12px 4px">{{ t.nav_work }}</div>
     <a href="01-dashboard.html" class="hov-soft" style="display:flex;align-items:center;gap:12px;border-radius:8px;padding:8px 12px;font-size:14px;font-weight:500;color:var(--color-ink-700);transition:background-color 150ms var(--ease-quiet)">{{ ic.dashboard }}<span>{{ t.nav_dashboard }}</span></a>

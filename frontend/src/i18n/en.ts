@@ -166,7 +166,7 @@ export const en = {
   'dashboard.recent': 'Recent changes',
   'dashboard.recent.empty': 'No events yet.',
   'dashboard.distribution': 'Status distribution',
-  'dashboard.soon.hints': 'Mita’s hints',
+  'dashboard.soon.hints': 'AcruX’s hints',
   'dashboard.soon.sources': 'Source health',
   'dashboard.soon.body': 'Coming in a later step.',
   'dashboard.empty.title': 'No applications in this cycle yet',

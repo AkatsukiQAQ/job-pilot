@@ -166,7 +166,7 @@ export const zh: Record<Key, string> = {
   'dashboard.recent': '最近变化',
   'dashboard.recent.empty': '还没有事件。',
   'dashboard.distribution': '状态分布',
-  'dashboard.soon.hints': 'Mita 的提醒',
+  'dashboard.soon.hints': 'AcruX 的提醒',
   'dashboard.soon.sources': '信息源健康',
   'dashboard.soon.body': '即将推出。',
   'dashboard.empty.title': '这个周期还没有申请记录',

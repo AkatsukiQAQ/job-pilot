@@ -1,4 +1,4 @@
-# Mita JobPilot 架构与技术选型
+# AcruX JobPilot 架构与技术选型
 
 | 项目 | 内容 |
 |---|---|
@@ -318,7 +318,7 @@ src/jobpilot/regions/
 ## 13. 仓库结构（目标；标 ✓ 的已存在，2026-09-18）
 
 ```
-Mita JobPilot/
+AcruX JobPilot/
   pyproject.toml ✓          # uv_build；[project.scripts] jobpilot / jobpilot-mcp；dev 组 pytest ruff pyright httpx
   uv.lock ✓
   env.example ✓             # 非机密配置示例（无前导点，避开 .env* 保护规则）

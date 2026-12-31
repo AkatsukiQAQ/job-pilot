@@ -166,7 +166,7 @@ export const ja: Record<Key, string> = {
   'dashboard.recent': '最近の変化',
   'dashboard.recent.empty': 'まだイベントがありません。',
   'dashboard.distribution': 'ステータス分布',
-  'dashboard.soon.hints': 'Mita のヒント',
+  'dashboard.soon.hints': 'AcruX のヒント',
   'dashboard.soon.sources': '情報ソースの状態',
   'dashboard.soon.body': '近日公開。',
   'dashboard.empty.title': 'このサイクルにはまだ選考がありません',

@@ -1,4 +1,4 @@
-# MITA JobPilot
+# AcruX JobPilot
 
 [English](README.md) | **简体中文**
 

@@ -1,4 +1,4 @@
-"""MITA JobPilot: local-first, read-only-integrated job-hunting workbench."""
+"""AcruX JobPilot: local-first, read-only-integrated job-hunting workbench."""
 
 from importlib.metadata import PackageNotFoundError, version
 
