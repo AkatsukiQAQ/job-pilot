@@ -3,6 +3,173 @@
 # observed in a personal inbox belong in JOBPILOT_DATA_DIR/rules/user_senders.yaml, never here.
 # senders.yaml item shape:
 #   {rule_id, from_pattern: <regex>|null, subject_pattern: <regex>|null, platform, category, gate: bool, verified, source_url}
-# Filled in Phase 1 from docs/research/japan-email-patterns.md (verified entries only auto-apply).
+# Patterns stay cohort-agnostic: match the local-part shape (job-s27 -> job-[sh]\d{2}), never a
+# specific graduation year, so the same rule keeps working next cycle.
 version: 1
-items: []
+items:
+  # ---------------------------------------------------------------- ATS vendors (address encodes the company)
+  - rule_id: sonar_from
+    from_pattern: '^(?P<tenant>[a-z0-9][a-z0-9-]*)@snar\.jp$'
+    platform: sonar
+    category: unknown
+    gate: true
+    company_from: local_part
+    verified: true
+    source_url: https://student.dena.com/contact/
+
+  - rule_id: hrmos_from
+    from_pattern: '@(?P<tenant>[a-z0-9][a-z0-9-]*)\.(?:[a-z0-9-]+\.)*hrmos\.co$'
+    platform: hrmos
+    category: unknown
+    gate: true
+    company_from: subdomain
+    verified: true
+    source_url: https://hrmos.co/pages/referral-kashiwabara
+
+  - rule_id: herp_from
+    from_pattern: '@candidacy\.herp\.cloud$'
+    platform: herp
+    category: unknown
+    gate: true
+    company_from: display_name
+    verified: false  # the cited FAQ returns 404; the body URL rule is the verified signal
+    source_url: https://guide.herp.cloud/faq/184ab645335243f5903d2bcb3b46ece3
+
+  - rule_id: talentio_from
+    from_pattern: '@([a-z0-9-]+\.)?talentio\.com$'
+    platform: talentio
+    category: unknown
+    gate: true
+    company_from: display_name
+    verified: false  # domain named on company pages; exact From unconfirmed
+    source_url: https://www.talentio.co.jp/mail-term
+
+  - rule_id: jobcan_from
+    from_pattern: '@ats\.jobcan\.ne\.jp$'
+    platform: jobcan
+    category: unknown
+    gate: true
+    company_from: display_name
+    verified: false  # domain confirmed via support@; default no-reply local-part unconfirmed
+    source_url: https://jobcan-ats.zendesk.com/hc/ja/articles/225122848
+
+  - rule_id: axol_from
+    from_pattern: '@([a-z0-9-]+\.)?axol\.jp$'
+    platform: axol
+    category: unknown
+    gate: true
+    company_from: display_name
+    verified: false  # vendor domain seen in the wild; no vendor page documents the address
+    source_url: null
+
+  - rule_id: mypage_info_from
+    from_pattern: '@([a-z0-9-]+\.)?mypage-info\.com$'
+    platform: mypage_info
+    category: unknown
+    gate: true
+    company_from: display_name
+    verified: false  # vendor domain seen in the wild; no vendor page documents the address
+    source_url: null
+
+  - rule_id: tracks_from
+    from_pattern: '@([a-z0-9-]+\.)?tracks\.run$'
+    platform: tracks
+    category: unknown
+    gate: true
+    company_from: display_name
+    verified: false  # assessment vendor seen in the wild; no vendor page captured
+    source_url: null
+
+  # ---------------------------------------------------------------- navi sites / scout platforms (relays)
+  - rule_id: mynavi_from
+    from_pattern: '@([a-z0-9-]+\.)?mynavi\.jp$'
+    platform: mynavi
+    category: unknown
+    gate: true
+    relay: true
+    company_from: subject
+    verified: true
+    source_url: https://job.mynavi.jp/conts/2027/kaiin/message.html
+
+  - rule_id: rikunabi_from
+    from_pattern: '@([a-z0-9-]+\.)?rikunabi\.com$'
+    platform: rikunabi
+    category: unknown
+    gate: true
+    relay: true
+    company_from: subject
+    verified: false  # the cited help article is client-rendered and could not be confirmed
+    source_url: https://help.job.rikunabi.com/s/article/000030663
+
+  - rule_id: offerbox_from
+    from_pattern: '@offerbox\.jp$'
+    platform: offerbox
+    category: other
+    gate: true
+    relay: true
+    company_from: subject
+    verified: true
+    source_url: https://offerboxhelp.zendesk.com/hc/ja/articles/360052681973
+
+  - rule_id: wantedly_from
+    from_pattern: '@wantedly\.com$'
+    platform: wantedly
+    category: other
+    gate: true
+    relay: true
+    company_from: subject
+    llm_allowed: false  # terms forbid using the content for AI training
+    verified: true
+    source_url: https://help.wantedly.com/hc/ja/articles/50327552221209
+
+  - rule_id: gaishishukatsu_from
+    from_pattern: '@gaishishukatsu\.com$'
+    platform: gaishishukatsu
+    category: unknown
+    gate: true
+    relay: true
+    company_from: subject
+    verified: true
+    source_url: https://gaishishukatsu.com/faq
+
+  - rule_id: careertasu_from
+    from_pattern: '@career-tasu\.(co\.)?jp$'
+    platform: careertasu
+    category: unknown
+    gate: true
+    relay: true
+    company_from: subject
+    verified: false
+    source_url: https://job.career-tasu.jp/guide/step/136/
+
+  # Sender address is not published; the bracketed subject prefix is the documented signal.
+  - rule_id: onecareer_subject
+    from_pattern: null
+    subject_pattern: '【ONE CAREER】'
+    platform: onecareer
+    category: unknown
+    gate: true
+    relay: true
+    company_from: subject
+    verified: false
+    source_url: https://support.onecareer.jp/hc/ja/articles/4403090942489
+
+  # ---------------------------------------------------------------- scheduling tools
+  - rule_id: eeasy_from
+    from_pattern: '@eeasy\.jp$'
+    platform: eeasy
+    category: unknown
+    gate: true
+    company_from: none
+    verified: false  # vendor domain seen in the wild; no vendor page documents the address
+    source_url: null
+
+  # ---------------------------------------------------------------- assessment vendors
+  - rule_id: spi_from
+    from_pattern: '@arorua\.net$'
+    platform: spi
+    category: task
+    gate: true
+    company_from: none
+    verified: true
+    source_url: https://www.spi.recruit.co.jp/testcenter/faq.html

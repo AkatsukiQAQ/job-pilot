@@ -4,23 +4,27 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { ApplicationForm } from '@/components/ApplicationForm';
 import { Alert } from '@/components/ui/Alert';
 import { Button } from '@/components/ui/Button';
-import { Pill, SourceBadge, StatusChip } from '@/components/ui/Chips';
+import { Pill, SourceBadges, StatusChip } from '@/components/ui/Chips';
+import { ConfirmCard } from '@/components/ui/ConfirmCard';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { Field, inputClass } from '@/components/ui/Field';
 import { PageHeader } from '@/components/ui/PageHeader';
 import { PaperCard } from '@/components/ui/PaperCard';
 import { Segmented } from '@/components/ui/Segmented';
-import { useApplications, useCreateApplication, useMeta } from '@/hooks/useBoard';
+import { useApplications, useCreateApplication, useDeleteApplications, useMeta } from '@/hooks/useBoard';
 import { ApiError, apiMessage } from '@/lib/api';
 import { useCampaign } from '@/lib/campaign';
 import { daysAgo, fmtDateTime } from '@/lib/format';
 import { useT } from '@/lib/i18n';
 import { groupOf, STATUS_GROUPS, STATUS_ORDER, type StatusGroup } from '@/lib/status';
 import { useToast } from '@/lib/toast';
+import { KIND_DEFAULT_TRACK } from '@/lib/types';
 import type { ApplicationRow, Track } from '@/lib/types';
 
 const ALL_TRACKS = 'all';
 const ALL_GROUPS = 'all';
+// services/status.NEXT_ACTION_PORTAL: the to-do a portal notice leaves behind.
+const PORTAL_CHECK = 'portal_check';
 const GROUP_KEYS = Object.keys(STATUS_GROUPS) as StatusGroup[];
 type GroupFilter = StatusGroup | typeof ALL_GROUPS;
 
@@ -85,23 +89,55 @@ function AddForm({ campaignId, defaultTrack, tz, onCancel }: { campaignId: numbe
   );
 }
 
-function Row({ row, tz }: { row: ApplicationRow; tz: string }) {
+/** A to-do the rules wrote has a translated name; one the user typed is shown as typed. */
+function nextActionLabel(t: ReturnType<typeof useT>['t'], action: string): string {
+  const known = action === PORTAL_CHECK || action === 'follow_up';
+  return known ? t(`next_action.${action}` as never) : action;
+}
+
+function Row({
+  row,
+  tz,
+  checked,
+  onToggle,
+}: {
+  row: ApplicationRow;
+  tz: string;
+  checked: boolean;
+  onToggle: (id: number, on: boolean) => void;
+}) {
   const { t, lang } = useT();
   const navigate = useNavigate();
   const next = row.deadline_at ?? row.next_action_due;
+  const waitingOnPortal = row.next_action === PORTAL_CHECK;
   return (
     <tr
       onClick={(e) => {
-        if ((e.target as Element).closest('a,button,input,select')) return;
+        if ((e.target as Element).closest('a,button,input,select,label')) return;
         if (window.getSelection()?.toString()) return;
         navigate(`/pipeline/${row.application_id}`);
       }}
       className={[row.is_ghosted ? 'ghosted' : '', 'cursor-pointer transition-colors hover:bg-cream-50/80 focus-within:bg-cream-50/80'].join(' ')}
     >
+      <td className="py-3 pl-4">
+        <input
+          type="checkbox"
+          checked={checked}
+          onChange={(e) => onToggle(row.application_id, e.target.checked)}
+          aria-label={row.company}
+        />
+      </td>
       <td className="px-4 py-3 text-ink-900">
         <Link className="font-medium hover:underline" to={`/pipeline/${row.application_id}`}>{row.company}</Link>
+        {/* Ghosted and waiting-on-portal are mutually exclusive by design: an unread portal
+            message is not silence, it is a to-do (services/status.is_ghosted). */}
         {row.is_ghosted && row.last_event_at ? (
           <div className="text-[11px] italic text-ink-500">{t('pipeline.ghosted', { n: daysAgo(row.last_event_at) })}</div>
+        ) : null}
+        {waitingOnPortal && row.next_action_due ? (
+          <div className="text-[11px] italic text-ink-500">
+            {t('pipeline.portal_waiting', { n: daysAgo(row.next_action_due) })}
+          </div>
         ) : null}
       </td>
       <td className="px-4 py-3 text-ink-700">
@@ -118,9 +154,11 @@ function Row({ row, tz }: { row: ApplicationRow; tz: string }) {
       </td>
       <td className="px-4 py-3 font-mono text-xs text-ink-700">
         {next ? fmtDateTime(next, tz, lang) : t('common.none')}
-        {row.next_action ? <div className="font-sans text-[11px] text-ink-500">{row.next_action}</div> : null}
+        {row.next_action ? (
+          <div className="font-sans text-[11px] text-ink-500">{nextActionLabel(t, row.next_action)}</div>
+        ) : null}
       </td>
-      <td className="px-4 py-3"><SourceBadge source="manual" /></td>
+      <td className="px-4 py-3"><SourceBadges sources={row.sources} /></td>
     </tr>
   );
 }
@@ -130,9 +168,33 @@ export function PipelinePage() {
   const { current, loaded } = useCampaign();
   const meta = useMeta();
   const apps = useApplications(current?.campaign_id ?? null);
+  const remove = useDeleteApplications();
+  const toast = useToast();
   const [adding, setAdding] = useState(false);
+  const [selected, setSelected] = useState<Set<number>>(new Set());
+  const [confirming, setConfirming] = useState(false);
   const [params, setParams] = useSearchParams();
   const tz = current?.tz ?? meta.data?.tz ?? 'UTC';
+
+  const toggle = (id: number, on: boolean) =>
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (on) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+
+  /** One request per row, like the review queue's bulk bar: a handful at a time, and a failure
+   *  in the middle leaves the rest deleted rather than rolling back something invisible. */
+  const deleteSelected = async (ids: number[]) => {
+    let failed = 0;
+    for (const id of ids) {
+      await remove.mutateAsync(id).catch(() => (failed += 1));
+    }
+    setSelected(new Set());
+    setConfirming(false);
+    toast.show(failed ? t('pipeline.bulk.partial', { n: failed }) : t('toast.applications_deleted', { n: ids.length - failed }));
+  };
 
   const groupParam = params.get('group');
   const activeGroup: GroupFilter = GROUP_KEYS.includes(groupParam as StatusGroup) ? (groupParam as StatusGroup) : ALL_GROUPS;
@@ -156,6 +218,7 @@ export function PipelinePage() {
   }
   const rows = apps.data ?? [];
   const cols = ['company', 'role', 'status', 'last_event', 'next', 'source'] as const;
+  const colCount = cols.length + 1; // the checkbox column has no header text
   const keywordLower = keyword.trim().toLowerCase();
   const filteredRows = rows.filter(
     (r) =>
@@ -164,6 +227,9 @@ export function PipelinePage() {
       (!keywordLower || `${r.company} ${r.role ?? ''}`.toLowerCase().includes(keywordLower)),
   );
   const clearFilters = () => setParams({}, { replace: true });
+  const chosen = filteredRows.filter((r) => selected.has(r.application_id));
+  const allChosen = filteredRows.length > 0 && chosen.length === filteredRows.length;
+  const someChosen = chosen.length > 0;
   const restStatuses = STATUS_ORDER.filter(
     (s) => (activeGroup === ALL_GROUPS || groupOf(s) === activeGroup) && !filteredRows.some((r) => r.status === s),
   );
@@ -181,7 +247,7 @@ export function PipelinePage() {
         }
       />
       {adding && current ? (
-        <AddForm campaignId={current.campaign_id} defaultTrack={current.kind} tz={tz} onCancel={() => setAdding(false)} />
+        <AddForm campaignId={current.campaign_id} defaultTrack={KIND_DEFAULT_TRACK[current.kind]} tz={tz} onCancel={() => setAdding(false)} />
       ) : null}
       {apps.isLoading ? <p className="text-sm text-ink-500">{t('common.loading')}</p> : null}
       {apps.isError ? (
@@ -240,6 +306,21 @@ export function PipelinePage() {
               <table className="w-full text-sm">
                 <thead className="bg-cream-200/60 text-left text-xs uppercase tracking-wide text-ink-500">
                   <tr>
+                    <th className="py-2 pl-4">
+                      <input
+                        type="checkbox"
+                        aria-label={t('pipeline.bulk.select_all')}
+                        checked={allChosen}
+                        ref={(el) => {
+                          if (el) el.indeterminate = someChosen && !allChosen;
+                        }}
+                        onChange={(e) =>
+                          setSelected(
+                            e.target.checked ? new Set(filteredRows.map((r) => r.application_id)) : new Set(),
+                          )
+                        }
+                      />
+                    </th>
                     {cols.map((c) => (
                       <th key={c} className="px-4 py-2 font-semibold">{t(`pipeline.col.${c}`)}</th>
                     ))}
@@ -251,7 +332,7 @@ export function PipelinePage() {
                   return (
                     <tbody key={status} className="divide-y divide-cream-200 border-t border-cream-200">
                       <tr className="bg-cream-50/60">
-                        <td colSpan={cols.length} className="px-4 py-1.5">
+                        <td colSpan={colCount} className="px-4 py-1.5">
                           <button
                             type="button"
                             onClick={() => setGroup(groupOf(status))}
@@ -262,14 +343,22 @@ export function PipelinePage() {
                           </button>
                         </td>
                       </tr>
-                      {group.map((row) => <Row key={row.application_id} row={row} tz={tz} />)}
+                      {group.map((row) => (
+                        <Row
+                          key={row.application_id}
+                          row={row}
+                          tz={tz}
+                          checked={selected.has(row.application_id)}
+                          onToggle={toggle}
+                        />
+                      ))}
                     </tbody>
                   );
                 })}
                 {restStatuses.length ? (
                   <tbody>
                     <tr>
-                      <td colSpan={cols.length} className="border-t border-cream-200 px-4 py-2 text-xs text-ink-500">
+                      <td colSpan={colCount} className="border-t border-cream-200 px-4 py-2 text-xs text-ink-500">
                         {t('pipeline.empty_rest')} · {restStatuses.map((s) => t(`status.${s}`)).join(' · ')}
                       </td>
                     </tr>
@@ -279,6 +368,41 @@ export function PipelinePage() {
             </div>
           )}
         </>
+      ) : null}
+
+      {someChosen ? (
+        <div className="fixed inset-x-0 bottom-0 z-20 border-t border-cream-300 bg-cream-100/95 px-6 py-3 backdrop-blur">
+          <div className="mx-auto flex max-w-5xl flex-col gap-3">
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="text-sm text-ink-700">{t('pipeline.selected', { n: chosen.length })}</span>
+              <span className="ml-auto flex gap-2">
+                <Button size="sm" variant="ghost" onClick={() => setSelected(new Set())}>
+                  {t('common.cancel')}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="text-neg-500"
+                  disabled={remove.isPending}
+                  onClick={() => setConfirming(true)}
+                >
+                  {t('pipeline.bulk.delete', { n: chosen.length })}
+                </Button>
+              </span>
+            </div>
+            {confirming ? (
+              <ConfirmCard
+                title={t('pipeline.bulk.delete', { n: chosen.length })}
+                hint={t('pipeline.bulk.confirm', { names: chosen.map((r) => r.company).join(' · ') })}
+                busy={remove.isPending}
+                confirmVariant="danger"
+                confirmLabel={t('pipeline.bulk.delete', { n: chosen.length })}
+                onCancel={() => setConfirming(false)}
+                onConfirm={() => void deleteSelected(chosen.map((r) => r.application_id))}
+              />
+            ) : null}
+          </div>
+        </div>
       ) : null}
     </div>
   );

@@ -11,33 +11,46 @@ import sqlite3
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from enum import StrEnum
 from typing import Any
 
 from jobpilot.domain import (
+    NON_PROCESS_CATEGORIES,
     STATUS_RANK,
     AliasKind,
     Application,
     ApplicationCreate,
     ApplicationEvent,
     ApplicationStatus,
+    CalendarAccount,
+    CalendarEvent,
+    CalendarEventCreate,
     Campaign,
     CampaignCreate,
     Company,
     CompanyCreate,
     EmailAccount,
+    EmailCategory,
     EmailClassification,
     EmailClassificationCreate,
     EmailMessage,
     EmailMessageCreate,
     EventCreate,
     EventType,
+    MailState,
+    MatchedBy,
+    Outcome,
     PiiKind,
+    SelectionStep,
+    SelectionStepCreate,
     SourceHealth,
     SourceState,
     StatusSetBy,
+    StepKind,
     Track,
 )
 from jobpilot.store.db import to_iso, transaction, utc_now_iso
+from jobpilot.textutil import nfkc
 
 Actor = str  # 'user' | 'llm' | 'system' (enforced by the audit_log CHECK constraint)
 
@@ -348,6 +361,15 @@ class CompanyRepo:
             )
         return cur.rowcount == 1
 
+    def drop_alias(self, kind: AliasKind, alias_norm: str) -> bool:
+        """Forget an alias. Returns True when one was there."""
+        with transaction(self.conn):
+            cur = self.conn.execute(
+                "DELETE FROM company_alias WHERE kind = ? AND alias_norm = ?",
+                (kind.value, alias_norm),
+            )
+        return cur.rowcount == 1
+
     def set_current_employer(
         self, company_id: int, flag: bool, *, actor: Actor = "user", source: str = "cli"
     ) -> Company:
@@ -378,7 +400,12 @@ class CompanyRepo:
     def rename(
         self, company_id: int, name: str, *, actor: Actor = "user", source: str = "web"
     ) -> Company:
-        """Change the display name only (name_norm stays, so matching is unaffected). Audited."""
+        """Change the display name only (name_norm stays, so matching is unaffected). Audited.
+
+        The new spelling is also kept as an alias. Renaming a company from its katakana spelling to M3 is a statement that
+        both names mean this company, and without the alias the next mail that says "M3" would
+        resolve to nobody -- the rename would have made matching worse, not better.
+        """
         with transaction(self.conn):
             before = self.conn.execute(
                 "SELECT * FROM company WHERE company_id = ?", (company_id,)
@@ -390,6 +417,14 @@ class CompanyRepo:
                 (name, utc_now_iso(), company_id),
             ).fetchone()
             assert row is not None
+            for spelling in (str(before["name"]), name):
+                alias = nfkc(spelling).casefold().strip()
+                if alias:
+                    self.conn.execute(
+                        "INSERT OR IGNORE INTO company_alias(kind, alias_norm, company_id, source)"
+                        " VALUES ('name', ?, ?, ?)",
+                        (alias, company_id, "user"),
+                    )
             write_audit(
                 self.conn,
                 actor=actor,
@@ -831,6 +866,8 @@ class EventRepo:
     ) -> ApplicationEvent:
         """User edit of one event's type / time / summary. Audited.
 
+        Editing is itself a verdict, so the row becomes user_confirmed: otherwise an edited
+        low-confidence event would stay pending forever and keep its status frozen.
         An unknown id raises KeyError; a collision with another event on the UNIQUE key
         propagates as sqlite3.IntegrityError.
         """
@@ -841,8 +878,8 @@ class EventRepo:
             if before is None:
                 raise KeyError(event_id)
             row = self.conn.execute(
-                "UPDATE application_event SET event_type = ?, occurred_at = ?, summary = ?"
-                " WHERE event_id = ? RETURNING *",
+                "UPDATE application_event SET event_type = ?, occurred_at = ?, summary = ?,"
+                " user_confirmed = 1 WHERE event_id = ? RETURNING *",
                 (event_type.value, to_iso(occurred_at), summary, event_id),
             ).fetchone()
             assert row is not None
@@ -850,6 +887,38 @@ class EventRepo:
                 self.conn,
                 actor=actor,
                 action="application_event.update",
+                table_name="application_event",
+                row_id=event_id,
+                before=before,
+                after=row,
+                source=source,
+            )
+        return ApplicationEvent.from_row(row)
+
+    def confirm(
+        self, event_id: int, *, actor: Actor = "user", source: str = "web"
+    ) -> ApplicationEvent:
+        """Accept an automatic event as correct, releasing it to the status engine. Audited.
+
+        A no-op on an already confirmed event: no UPDATE, no audit row.
+        """
+        with transaction(self.conn):
+            before = self.conn.execute(
+                "SELECT * FROM application_event WHERE event_id = ?", (event_id,)
+            ).fetchone()
+            if before is None:
+                raise KeyError(event_id)
+            if before["user_confirmed"]:
+                return ApplicationEvent.from_row(before)
+            row = self.conn.execute(
+                "UPDATE application_event SET user_confirmed = 1 WHERE event_id = ? RETURNING *",
+                (event_id,),
+            ).fetchone()
+            assert row is not None
+            write_audit(
+                self.conn,
+                actor=actor,
+                action="application_event.confirm",
                 table_name="application_event",
                 row_id=event_id,
                 before=before,
@@ -1136,6 +1205,24 @@ class EmailRepo:
         ).fetchone()
         return int(r[0]) if r is not None and r[0] is not None else None
 
+    def list_since(self, account_id: int, *, since_ms: int) -> list[EmailMessage]:
+        """Every stored message of one mailbox from a point in time onward, oldest first."""
+        rows = self.conn.execute(
+            "SELECT * FROM email_message WHERE account_id = ? AND internal_date_ms >= ?"
+            " ORDER BY internal_date_ms, msg_id",
+            (account_id, since_ms),
+        ).fetchall()
+        return [EmailMessage.from_row(r) for r in rows]
+
+    def list_metadata_only(self, account_id: int, *, since_ms: int) -> list[EmailMessage]:
+        """Stored messages whose body was never fetched, so a re-sync can reconsider them."""
+        rows = self.conn.execute(
+            "SELECT * FROM email_message WHERE account_id = ? AND internal_date_ms >= ?"
+            " AND raw_format = 'metadata' ORDER BY internal_date_ms, msg_id",
+            (account_id, since_ms),
+        ).fetchall()
+        return [EmailMessage.from_row(r) for r in rows]
+
     def iter_unclassified(self, *, prompt_version: str | None = None) -> Iterator[EmailMessage]:
         """Messages without a classification (or with a stale LLM prompt version)."""
         if prompt_version is None:
@@ -1222,6 +1309,10 @@ class ClassificationRepo:
             "msg_id": new.msg_id,
             "is_job_related": int(new.is_job_related),
             "category": new.category.value,
+            "direction": new.direction.value,
+            "step_kind": new.step_kind.value if new.step_kind else None,
+            "mail_state": new.mail_state.value if new.mail_state else None,
+            "outcome": new.outcome.value if new.outcome else None,
             "company": new.company,
             "company_slug": new.company_slug,
             "role": new.role,
@@ -1312,6 +1403,61 @@ class ClassificationRepo:
             self.conn.execute(
                 "UPDATE email_classification SET application_id = ?, event_id = ? WHERE msg_id = ?",
                 (application_id, event_id, msg_id),
+            )
+
+    def set_category(
+        self,
+        msg_id: int,
+        *,
+        category: EmailCategory,
+        event_type: EventType | None,
+        outcome: Outcome | None = None,
+        mail_state: MailState | None = None,
+        step_kind: StepKind | None = None,
+    ) -> None:
+        """Replace what the rules decided this message is, because a human said otherwise.
+
+        Stored rather than kept in the verdict alone: the queue, the search and every later
+        re-read show this row again, and they would all keep showing the wrong reading. Like
+        set_verdict, a targeted UPDATE -- an upsert would rewrite the classifier's own columns.
+        The detail fields are written as given, None included: they belonged to the reading the
+        human just rejected, and a rejection's outcome left on a scheduling mail is a lie.
+        """
+        with transaction(self.conn):
+            self.conn.execute(
+                "UPDATE email_classification SET category = ?, event_type = ?,"
+                " is_job_related = ?, outcome = ?, mail_state = ?, step_kind = ?"
+                " WHERE msg_id = ?",
+                (
+                    category.value,
+                    event_type.value if event_type is not None else None,
+                    0 if category in NON_PROCESS_CATEGORIES else 1,
+                    outcome.value if outcome is not None else None,
+                    mail_state.value if mail_state is not None else None,
+                    step_kind.value if step_kind is not None else None,
+                    msg_id,
+                ),
+            )
+
+    def set_verdict(
+        self,
+        msg_id: int,
+        verdict: str,
+        *,
+        application_id: int | None = None,
+        event_id: int | None = None,
+        clear_review: bool = True,
+    ) -> None:
+        """Record the human decision on a review item.
+
+        A targeted UPDATE rather than an upsert: an upsert would rewrite classified_at and every
+        classifier-owned column, losing what the rules actually decided.
+        """
+        with transaction(self.conn):
+            self.conn.execute(
+                "UPDATE email_classification SET user_verdict = ?, needs_review = ?,"
+                " application_id = ?, event_id = ? WHERE msg_id = ?",
+                (verdict, 0 if clear_review else 1, application_id, event_id, msg_id),
             )
 
 
@@ -1603,7 +1749,13 @@ class SourceStateRepo:
             self._audit_transition(before, row, source_tag="sync")
         return SourceState.from_row(row)
 
-    def mark_disabled(self, source: str, *, transport: str = "google-readonly-http") -> SourceState:
+    def mark_disabled(
+        self,
+        source: str,
+        *,
+        transport: str = "google-readonly-http",
+        source_tag: str = "cli",
+    ) -> SourceState:
         with transaction(self.conn):
             before = self.conn.execute(
                 "SELECT * FROM source_state WHERE source = ?", (source,)
@@ -1615,14 +1767,406 @@ class SourceStateRepo:
                 (source, transport, utc_now_iso()),
             ).fetchone()
             assert row is not None
-            self._audit_transition(before, row, source_tag="cli")
+            self._audit_transition(before, row, source_tag=source_tag)
         return SourceState.from_row(row)
+
+    def mark_enabled(
+        self,
+        source: str,
+        *,
+        transport: str = "google-readonly-http",
+        source_tag: str = "cli",
+    ) -> SourceState:
+        """Undo mark_disabled without claiming a sync happened.
+
+        Deliberately not mark_success: that would stamp last_success_at with "now" and show a
+        sync time in the UI that never occurred. The source returns to healthy with its previous
+        cursor and timestamps untouched, and the next real sync updates them.
+        """
+        with transaction(self.conn):
+            before = self.conn.execute(
+                "SELECT * FROM source_state WHERE source = ?", (source,)
+            ).fetchone()
+            row = self.conn.execute(
+                "INSERT INTO source_state(source, transport, status, updated_at) VALUES (?, ?, 'healthy', ?)"
+                " ON CONFLICT(source) DO UPDATE SET status = 'healthy', failure_streak = 0,"
+                " next_retry_at = NULL, last_error = NULL, updated_at = excluded.updated_at"
+                " RETURNING *",
+                (source, transport, utc_now_iso()),
+            ).fetchone()
+            assert row is not None
+            self._audit_transition(before, row, source_tag=source_tag)
+        return SourceState.from_row(row)
+
+
+class CalendarAccountRepo:
+    """Authorised calendars. A sibling of EmailAccountRepo, not a column on it (D47)."""
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self.conn = conn
+
+    def add(
+        self,
+        email: str,
+        *,
+        token_ref: str,
+        calendar_id: str = "primary",
+        label: str | None = None,
+        actor: Actor = "user",
+        source: str = "cli",
+    ) -> CalendarAccount:
+        with transaction(self.conn):
+            row = self.conn.execute(
+                "INSERT INTO calendar_account(email, label, token_ref, calendar_id)"
+                " VALUES (?, ?, ?, ?)"
+                " ON CONFLICT(email, calendar_id) DO UPDATE SET"
+                "  token_ref = excluded.token_ref, enabled = 1,"
+                "  label = COALESCE(excluded.label, calendar_account.label)"
+                " RETURNING *",
+                (email.casefold(), label, token_ref, calendar_id),
+            ).fetchone()
+            assert row is not None
+            write_audit(
+                self.conn,
+                actor=actor,
+                action="calendar_account.add",
+                table_name="calendar_account",
+                row_id=int(row["account_id"]),
+                before=None,
+                after=row,
+                source=source,
+            )
+        return CalendarAccount.from_row(row)
+
+    def get(self, account_id: int) -> CalendarAccount | None:
+        r = self.conn.execute(
+            "SELECT * FROM calendar_account WHERE account_id = ?", (account_id,)
+        ).fetchone()
+        return CalendarAccount.from_row(r) if r is not None else None
+
+    def get_by_email(self, email: str, *, calendar_id: str = "primary") -> CalendarAccount | None:
+        r = self.conn.execute(
+            "SELECT * FROM calendar_account WHERE email = ? AND calendar_id = ?",
+            (email.casefold(), calendar_id),
+        ).fetchone()
+        return CalendarAccount.from_row(r) if r is not None else None
+
+    def list(self, *, enabled_only: bool = False) -> list[CalendarAccount]:
+        sql = "SELECT * FROM calendar_account"
+        if enabled_only:
+            sql += " WHERE enabled = 1"
+        sql += " ORDER BY account_id"
+        return [CalendarAccount.from_row(r) for r in self.conn.execute(sql)]
+
+    def set_sync_token(
+        self, account_id: int, sync_token: str | None, *, last_sync_at: datetime | None = None
+    ) -> None:
+        with transaction(self.conn):
+            self.conn.execute(
+                "UPDATE calendar_account SET sync_token = ?, last_sync_at = ? WHERE account_id = ?",
+                (sync_token, _now_iso(last_sync_at), account_id),
+            )
+
+    def set_enabled(
+        self, account_id: int, enabled: bool, *, actor: Actor = "user", source: str = "cli"
+    ) -> None:
+        with transaction(self.conn):
+            before = self.conn.execute(
+                "SELECT * FROM calendar_account WHERE account_id = ?", (account_id,)
+            ).fetchone()
+            after = self.conn.execute(
+                "UPDATE calendar_account SET enabled = ? WHERE account_id = ? RETURNING *",
+                (int(enabled), account_id),
+            ).fetchone()
+            if before is None or after is None:
+                return
+            write_audit(
+                self.conn,
+                actor=actor,
+                action="calendar_account.enabled",
+                table_name="calendar_account",
+                row_id=account_id,
+                before=before,
+                after=after,
+                source=source,
+            )
+
+    def delete(self, account_id: int, *, actor: Actor = "user", source: str = "cli") -> bool:
+        """Disconnect one calendar. Its events go with it; the timeline entries they produced
+        stay, because an interview that happened happened whether or not we can still see it."""
+        with transaction(self.conn):
+            before = self.conn.execute(
+                "SELECT * FROM calendar_account WHERE account_id = ?", (account_id,)
+            ).fetchone()
+            if before is None:
+                return False
+            self.conn.execute("DELETE FROM calendar_account WHERE account_id = ?", (account_id,))
+            write_audit(
+                self.conn,
+                actor=actor,
+                action="calendar_account.delete",
+                table_name="calendar_account",
+                row_id=account_id,
+                before=before,
+                after=None,
+                source=source,
+            )
+        return True
+
+
+class CalendarEventRepo:
+    """Every calendar entry we have seen, matched to an application or waiting to be."""
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self.conn = conn
+
+    def upsert(self, new: CalendarEventCreate) -> tuple[int, bool]:
+        """Insert or refresh one entry. Returns (cal_event_id, moved).
+
+        ``moved`` is True when the time or the status changed, which is the caller's signal to
+        redo the timeline entry: a rescheduled interview must not leave the old slot behind.
+        A match a human made is never overwritten here -- only the provider's own fields are.
+        """
+        with transaction(self.conn):
+            before = self.conn.execute(
+                "SELECT starts_at, status FROM calendar_event"
+                " WHERE account_id = ? AND provider_event_id = ?",
+                (new.account_id, new.provider_event_id),
+            ).fetchone()
+            row = self.conn.execute(
+                "INSERT INTO calendar_event(account_id, provider_event_id, ical_uid, status,"
+                " starts_at, ends_at, is_all_day, title, title_public, organizer_addr,"
+                " organizer_domain, attendee_domains, location_public, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                " ON CONFLICT(account_id, provider_event_id) DO UPDATE SET"
+                "  ical_uid = excluded.ical_uid, status = excluded.status,"
+                "  starts_at = excluded.starts_at, ends_at = excluded.ends_at,"
+                "  is_all_day = excluded.is_all_day, title = excluded.title,"
+                "  title_public = excluded.title_public, organizer_addr = excluded.organizer_addr,"
+                "  organizer_domain = excluded.organizer_domain,"
+                "  attendee_domains = excluded.attendee_domains,"
+                "  location_public = excluded.location_public, updated_at = excluded.updated_at"
+                " RETURNING cal_event_id",
+                (
+                    new.account_id,
+                    new.provider_event_id,
+                    new.ical_uid,
+                    new.status.value,
+                    to_iso(new.starts_at),
+                    to_iso(new.ends_at) if new.ends_at is not None else None,
+                    int(new.is_all_day),
+                    new.title,
+                    new.title_public,
+                    new.organizer_addr,
+                    new.organizer_domain,
+                    json.dumps(new.attendee_domains),
+                    new.location_public,
+                    utc_now_iso(),
+                ),
+            ).fetchone()
+            assert row is not None
+            moved = before is not None and (
+                before["starts_at"] != to_iso(new.starts_at) or before["status"] != new.status.value
+            )
+        return int(row["cal_event_id"]), moved
+
+    def get(self, cal_event_id: int) -> CalendarEvent | None:
+        r = self.conn.execute(
+            "SELECT * FROM calendar_event WHERE cal_event_id = ?", (cal_event_id,)
+        ).fetchone()
+        return CalendarEvent.from_row(r) if r is not None else None
+
+    def list_unmatched(
+        self, account_id: int | None = None, *, limit: int = 50
+    ) -> list[CalendarEvent]:
+        """Entries with no application, newest first: the calendar card's own queue."""
+        sql = "SELECT * FROM calendar_event WHERE application_id IS NULL AND status != 'cancelled'"
+        params: list[Any] = []
+        if account_id is not None:
+            sql += " AND account_id = ?"
+            params.append(account_id)
+        sql += " ORDER BY starts_at DESC LIMIT ?"
+        params.append(limit)
+        return [CalendarEvent.from_row(r) for r in self.conn.execute(sql, params)]
+
+    def count(self, account_id: int | None = None) -> int:
+        sql = "SELECT COUNT(*) FROM calendar_event"
+        params: list[Any] = []
+        if account_id is not None:
+            sql += " WHERE account_id = ?"
+            params.append(account_id)
+        return int(self.conn.execute(sql, params).fetchone()[0])
+
+    def count_unmatched(self, account_id: int | None = None) -> int:
+        sql = (
+            "SELECT COUNT(*) FROM calendar_event"
+            " WHERE application_id IS NULL AND status != 'cancelled'"
+        )
+        params: list[Any] = []
+        if account_id is not None:
+            sql += " AND account_id = ?"
+            params.append(account_id)
+        return int(self.conn.execute(sql, params).fetchone()[0])
+
+    def set_match(
+        self,
+        cal_event_id: int,
+        *,
+        application_id: int | None,
+        matched_by: MatchedBy | None,
+        event_id: int | None,
+    ) -> None:
+        with transaction(self.conn):
+            self.conn.execute(
+                "UPDATE calendar_event SET application_id = ?, matched_by = ?, event_id = ?,"
+                " updated_at = ? WHERE cal_event_id = ?",
+                (
+                    application_id,
+                    matched_by.value if matched_by is not None else None,
+                    event_id,
+                    utc_now_iso(),
+                    cal_event_id,
+                ),
+            )
+
+
+class StepRepo:
+    """The steps of one process. Mutable, audited, and ordered by ``seq``.
+
+    Every write goes through ``write_audit`` for the same reason the application table does: a
+    step changes state on the strength of one sentence in one mail, and when that reading turns
+    out to be wrong the trail has to show which message moved it.
+    """
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self.conn = conn
+
+    def list(self, application_id: int) -> list[SelectionStep]:
+        rows = self.conn.execute(
+            "SELECT * FROM selection_step WHERE application_id = ? ORDER BY seq",
+            (application_id,),
+        ).fetchall()
+        return [SelectionStep.from_row(r) for r in rows]
+
+    def get(self, step_id: int) -> SelectionStep | None:
+        row = self.conn.execute(
+            "SELECT * FROM selection_step WHERE step_id = ?", (step_id,)
+        ).fetchone()
+        return SelectionStep.from_row(row) if row is not None else None
+
+    def add(
+        self, new: SelectionStepCreate, *, actor: Actor = "system", source: str = "sync"
+    ) -> SelectionStep:
+        with transaction(self.conn):
+            row = self.conn.execute(
+                "INSERT INTO selection_step(application_id, seq, kind, auto_state, user_state,"
+                " occurred_on, scheduled_at, deadline_at, submitted_on, meeting_url, portal_url,"
+                " source_msg_id, note)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
+                (
+                    new.application_id,
+                    new.seq,
+                    new.kind.value if new.kind else None,
+                    new.auto_state.value,
+                    new.user_state.value if new.user_state else None,
+                    new.occurred_on,
+                    to_iso(new.scheduled_at) if new.scheduled_at else None,
+                    to_iso(new.deadline_at) if new.deadline_at else None,
+                    new.submitted_on,
+                    new.meeting_url,
+                    new.portal_url,
+                    new.source_msg_id,
+                    new.note,
+                ),
+            ).fetchone()
+            assert row is not None
+            write_audit(
+                self.conn,
+                actor=actor,
+                action="step.add",
+                table_name="selection_step",
+                row_id=int(row["step_id"]),
+                before=None,
+                after=row,
+                source=source,
+            )
+        return SelectionStep.from_row(row)
+
+    def update(
+        self,
+        step_id: int,
+        *,
+        actor: Actor = "system",
+        source: str = "sync",
+        **fields: Any,
+    ) -> SelectionStep:
+        """Change the named columns and nothing else. Enum values are stored as their text."""
+        allowed = {
+            "kind",
+            "auto_state",
+            "user_state",
+            "occurred_on",
+            "scheduled_at",
+            "deadline_at",
+            "submitted_on",
+            "meeting_url",
+            "portal_url",
+            "source_msg_id",
+            "note",
+        }
+        unknown = set(fields) - allowed
+        if unknown:
+            raise ValueError(f"selection_step has no column {sorted(unknown)}")
+        values: dict[str, Any] = {}
+        for name, value in fields.items():
+            if isinstance(value, StrEnum):
+                values[name] = value.value
+            elif isinstance(value, datetime):
+                values[name] = to_iso(value)
+            else:
+                values[name] = value
+        if not values:
+            current = self.get(step_id)
+            assert current is not None
+            return current
+        with transaction(self.conn):
+            before = self.conn.execute(
+                "SELECT * FROM selection_step WHERE step_id = ?", (step_id,)
+            ).fetchone()
+            if before is None:
+                raise KeyError(step_id)
+            sets = ", ".join(f"{name} = ?" for name in values)
+            row = self.conn.execute(
+                f"UPDATE selection_step SET {sets}, updated_at = ? WHERE step_id = ? RETURNING *",
+                (*values.values(), utc_now_iso(), step_id),
+            ).fetchone()
+            assert row is not None
+            write_audit(
+                self.conn,
+                actor=actor,
+                action="step.update",
+                table_name="selection_step",
+                row_id=step_id,
+                before=before,
+                after=row,
+                source=source,
+            )
+        return SelectionStep.from_row(row)
+
+    def next_seq(self, application_id: int) -> int:
+        row = self.conn.execute(
+            "SELECT COALESCE(MAX(seq), 0) + 1 AS n FROM selection_step WHERE application_id = ?",
+            (application_id,),
+        ).fetchone()
+        return int(row["n"])
 
 
 __all__ = [
     "Actor",
     "ApplicationRepo",
     "AutoUpdate",
+    "CalendarAccountRepo",
+    "CalendarEventRepo",
     "CampaignRepo",
     "ClassificationRepo",
     "CompanyRepo",
@@ -1636,6 +2180,7 @@ __all__ = [
     "SenderCount",
     "SendersReport",
     "SourceStateRepo",
+    "StepRepo",
     "status_sort_key",
     "write_audit",
 ]

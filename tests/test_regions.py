@@ -37,7 +37,7 @@ def test_packs_satisfy_protocol_and_load(name: str) -> None:
     campaign = Campaign(
         campaign_id=1,
         name="demo",
-        kind=CampaignKind.OTHER,
+        kind=CampaignKind.CONTRACT,
         region_pack=name,
         created_at=datetime.now(UTC),
     )
@@ -49,7 +49,7 @@ def test_packs_satisfy_protocol_and_load(name: str) -> None:
     assert isinstance(pack.company_suffixes(), list)
     assert pack.salary_parsers() == []
     assert isinstance(pack.phrase_lists("en"), list)
-    assert isinstance(pack.onboarding_questions(CampaignKind.OTHER), list)
+    assert isinstance(pack.onboarding_questions(CampaignKind.CONTRACT), list)
 
 
 def test_sender_rule_defaults_keep_old_files_loading() -> None:

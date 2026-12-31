@@ -14,6 +14,7 @@ from jobpilot.connectors.gmail.readonly_http import (
     GetOnlyHttp,
     ReadOnlyHttp,
     WriteAttempted,
+    get_calendar_service,
     get_gmail_service,
     get_read_only_http,
 )
@@ -40,8 +41,20 @@ class RecordingHttp:
 
 
 def test_allowlists_are_minimal() -> None:
-    assert frozenset({"gmail.googleapis.com", "oauth2.googleapis.com"}) == ALLOWED_HOSTS
+    """One host per API we read, plus the token endpoint. www.googleapis.com is not on it:
+    that is the front door to every Google API, and allow-listing it allows all of them."""
+    assert (
+        frozenset({"gmail.googleapis.com", "calendar.googleapis.com", "oauth2.googleapis.com"})
+        == ALLOWED_HOSTS
+    )
     assert TOKEN_ENDPOINT == "https://oauth2.googleapis.com/token"
+
+
+def test_the_calendar_service_is_pinned_to_its_own_host() -> None:
+    """Built from the bundled discovery document, so this is the URL a real call would use."""
+    request = get_calendar_service(RecordingHttp()).events().list(calendarId="primary")
+    assert request.method == "GET"
+    assert request.uri.startswith("https://calendar.googleapis.com/calendar/v3/calendars/")
 
 
 @pytest.mark.parametrize("verb", ["POST", "PUT", "PATCH", "DELETE", "HEAD"])

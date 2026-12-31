@@ -2,9 +2,8 @@ from __future__ import annotations
 
 import re
 
-from tests.conftest import REPO_ROOT
-
 from jobpilot.settings import Settings
+from tests.conftest import REPO_ROOT
 
 _KEY_RE = re.compile(r"^#?\s*JOBPILOT_([A-Z0-9_]+)=", re.MULTILINE)
 # secret injection variables handled by jobpilot.secrets, not Settings fields

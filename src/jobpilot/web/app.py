@@ -13,11 +13,17 @@ from jobpilot import get_version
 from jobpilot.settings import Settings
 from jobpilot.store.db import connect, run_migrations
 from jobpilot.web.api import router
+from jobpilot.web.jobs import JobRunner
+from jobpilot.web.review import router as review_router
+from jobpilot.web.sources import router as sources_router
 
 # <repo>/frontend/dist when running from a checkout; absent in an installed wheel (step 7 revisits).
 DIST_DIR = Path(__file__).resolve().parents[3] / "frontend" / "dist"
 
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
+# Triage backends that send nothing anywhere, so no key is at stake.
+LOCAL_TRIAGE = ("rules", "none", "off", "")
+CLOUD_SECRETS_DOC = "docs/handoff/cloud-secrets.md"
 
 
 def create_app(
@@ -30,6 +36,14 @@ def create_app(
             f"refusing to serve on {effective_host!r} with JOBPILOT_AUTH_MODE=none: auth modes are"
             " not implemented yet, bind to 127.0.0.1 / localhost instead"
         )
+    if effective_host not in LOOPBACK_HOSTS and settings.triage not in LOCAL_TRIAGE:
+        # A tripwire rather than a note nobody reads: everything about the key store assumes one
+        # person on one machine, and the first deployment is exactly when that stops being true.
+        raise RuntimeError(
+            f"refusing to serve on {effective_host!r} with JOBPILOT_TRIAGE={settings.triage!r}:"
+            f" the API key would be shared by every visitor. Read {CLOUD_SECRETS_DOC} first"
+            " (per-user keys, a real secret manager, a spending limit)."
+        )
 
     conn = connect(settings.db_path)
     try:
@@ -38,7 +52,7 @@ def create_app(
         conn.close()
 
     app = FastAPI(
-        title="Mita JobPilot",
+        title="MITA JobPilot",
         version=get_version(),
         docs_url="/api/docs",
         openapi_url="/api/openapi.json",
@@ -49,7 +63,12 @@ def create_app(
         allowed_hosts=list(dict.fromkeys([*LOOPBACK_HOSTS, settings.host, effective_host])),
     )
     app.state.settings = settings
+    # Per-application, never a module global: the tests build several apps in one process and
+    # shared job state would leak from one TestClient into the next.
+    app.state.jobs = JobRunner()
     app.include_router(router)
+    app.include_router(sources_router)
+    app.include_router(review_router)
 
     dist = dist_dir.resolve()
     if (dist / "index.html").is_file():

@@ -6,10 +6,12 @@ The operator is the user, so no proposal step is needed. Each function is one tr
 from __future__ import annotations
 
 import sqlite3
+from dataclasses import dataclass
 from datetime import datetime
 
 from jobpilot.domain import (
     STATUS_RANK,
+    AliasKind,
     Application,
     ApplicationCreate,
     ApplicationStatus,
@@ -23,7 +25,14 @@ from jobpilot.domain import (
 )
 from jobpilot.services import status
 from jobpilot.store.db import transaction
-from jobpilot.store.repo import ApplicationRepo, AutoUpdate, CampaignRepo, CompanyRepo, EventRepo
+from jobpilot.store.repo import (
+    ApplicationRepo,
+    AutoUpdate,
+    CampaignRepo,
+    CompanyRepo,
+    EventRepo,
+    write_audit,
+)
 from jobpilot.textutil import nfkc, normalize_role
 
 SOURCE = "web"
@@ -154,6 +163,85 @@ def clear_next_action(conn: sqlite3.Connection, *, application_id: int) -> Appli
 def delete_application(conn: sqlite3.Connection, *, application_id: int) -> int:
     """Delete an application and its events. Returns the deleted event count."""
     return ApplicationRepo(conn).delete(application_id, actor="user", source=SOURCE)
+
+
+@dataclass(frozen=True)
+class MergeResult:
+    """What moved when two rows turned out to be one company."""
+
+    applications: int
+    aliases: int
+    dropped_name: str
+
+
+class MergeConflict(ValueError):
+    """Both companies have an application for the same track and role; the user must pick."""
+
+
+def merge_companies(conn: sqlite3.Connection, *, keep_id: int, drop_id: int) -> MergeResult:
+    """Fold one company row into another, moving everything that pointed at it.
+
+    One employer reaches a mailbox under several names -- through an ATS, through its own
+    domain, in two scripts -- and before the naming rules were tightened each spelling could
+    open its own row. The mail then splits down the middle: the applications live on one row
+    and half the messages resolve to the other.
+
+    Aliases move too, which is the point: after the merge the spelling that created the second
+    row resolves to the first, so the split cannot reopen.
+    """
+    if keep_id == drop_id:
+        raise ValueError("a company cannot be merged into itself")
+    companies = CompanyRepo(conn)
+    keep, drop = companies.get(keep_id), companies.get(drop_id)
+    if keep is None or drop is None:
+        raise KeyError(keep_id if keep is None else drop_id)
+
+    with transaction(conn):
+        clash = conn.execute(
+            "SELECT a.track, a.role_norm FROM application a JOIN application b"
+            "   ON a.campaign_id = b.campaign_id AND a.track = b.track"
+            "  AND a.role_norm = b.role_norm"
+            " WHERE a.company_id = ? AND b.company_id = ?",
+            (drop_id, keep_id),
+        ).fetchone()
+        if clash is not None:
+            raise MergeConflict(
+                f"both rows have a {clash['track']} application for the same role;"
+                " delete or re-point one of them first"
+            )
+        moved_apps = conn.execute(
+            "UPDATE application SET company_id = ? WHERE company_id = ?", (keep_id, drop_id)
+        ).rowcount
+        # INSERT OR IGNORE semantics by hand: an alias already pointing at the survivor wins.
+        conn.execute(
+            "DELETE FROM company_alias WHERE company_id = ? AND (kind, alias_norm) IN"
+            " (SELECT kind, alias_norm FROM company_alias WHERE company_id = ?)",
+            (drop_id, keep_id),
+        )
+        moved_aliases = conn.execute(
+            "UPDATE company_alias SET company_id = ? WHERE company_id = ?", (keep_id, drop_id)
+        ).rowcount
+        # Classification rows point at applications, which have just moved, so they follow
+        # on their own -- there is nothing to rewrite there.
+        companies.add_alias(AliasKind.NAME, drop.name_norm, keep_id, source="merge")
+        if drop.domain and not keep.domain:
+            conn.execute(
+                "UPDATE company SET domain = ? WHERE company_id = ?", (drop.domain, keep_id)
+            )
+        write_audit(
+            conn,
+            actor="user",
+            action="company.merge",
+            table_name="company",
+            row_id=keep_id,
+            before=conn.execute(
+                "SELECT * FROM company WHERE company_id = ?", (drop_id,)
+            ).fetchone(),
+            after=conn.execute("SELECT * FROM company WHERE company_id = ?", (keep_id,)).fetchone(),
+            source=SOURCE,
+        )
+        conn.execute("DELETE FROM company WHERE company_id = ?", (drop_id,))
+    return MergeResult(applications=moved_apps, aliases=moved_aliases, dropped_name=drop.name)
 
 
 def delete_campaign(conn: sqlite3.Connection, *, campaign_id: int) -> tuple[int, int]:

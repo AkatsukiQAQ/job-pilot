@@ -22,7 +22,12 @@ from google.oauth2.credentials import Credentials
 from google_auth_httplib2 import AuthorizedHttp
 from googleapiclient.discovery import build
 
-ALLOWED_HOSTS: frozenset[str] = frozenset({"gmail.googleapis.com", "oauth2.googleapis.com"})
+# The per-service host plus the API's own base path: client_options.api_endpoint replaces
+# rootUrl *and* servicePath, so dropping "/calendar/v3/" here would send every call to /calendars.
+CALENDAR_ENDPOINT = "https://calendar.googleapis.com/calendar/v3/"
+ALLOWED_HOSTS: frozenset[str] = frozenset(
+    {"gmail.googleapis.com", "calendar.googleapis.com", "oauth2.googleapis.com"}
+)
 TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token"
 TRANSPORT_NAME = "google-readonly-http"
 
@@ -129,4 +134,20 @@ def get_gmail_service(http: Any) -> Any:
     return build("gmail", "v1", http=http, cache_discovery=False)
 
 
-__all__ = ["get_gmail_service", "get_read_only_http"]
+def get_calendar_service(http: Any) -> Any:
+    """Calendar v3 resource over the same read-only transport.
+
+    The endpoint is pinned. Calendar's discovery document routes to www.googleapis.com, the
+    front door for every Google API -- allow-listing that host would allow-list all of them,
+    so the per-service host is set explicitly instead and stays the only one reachable.
+    """
+    return build(
+        "calendar",
+        "v3",
+        http=http,
+        cache_discovery=False,
+        client_options={"api_endpoint": CALENDAR_ENDPOINT},
+    )
+
+
+__all__ = ["get_calendar_service", "get_gmail_service", "get_read_only_http"]

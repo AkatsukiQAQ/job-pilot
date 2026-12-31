@@ -4,6 +4,139 @@
 # Unverified items are candidates: they may propose, never auto-apply.
 # stages.yaml item shape:
 #   {code, label: {ja:..., en:..., zh:...}, maps_to: <ApplicationStatus>, tracks: [intern|newgrad|midcareer|other], verified, source_url}
-# Filled in Phase 1 from docs/REQUIREMENTS.md 4.1 / 5.2.
+# Step 2a loads this file but leaves email_classification.stage NULL; the sub-stage vocabulary is
+# consumed from step 2c onwards. The midcareer and intern taxonomies are design assumptions
+# (REQUIREMENTS 5.2 labels the midcareer one as unresearched), hence verified: false.
 version: 1
-items: []
+items:
+  # ---------------------------------------------------------------- new graduate
+  - code: pre_entry
+    label: {ja: プレエントリー, en: Pre-entry, zh: 预报名}
+    maps_to: preparing
+    tracks: [newgrad]
+    verified: true
+    source_url: https://job.mynavi.jp/conts/2027/kaiin/message.html
+  - code: es_submitted
+    label: {ja: ES 提出, en: Application form submitted, zh: 申请表提交}
+    maps_to: applied
+    tracks: [newgrad]
+    verified: true
+    source_url: https://i-web-ats.humanage.co.jp/
+  - code: document_screening
+    label: {ja: 書類選考, en: Document screening, zh: 书面筛选}
+    maps_to: applied
+    tracks: [newgrad, midcareer]
+    verified: true
+    source_url: https://www.r-agent.com/business/knowhow/article/3977/
+  - code: web_test
+    label: {ja: Web テスト, en: Online aptitude test, zh: 在线测评}
+    maps_to: assessment
+    tracks: [newgrad, intern]
+    verified: true
+    source_url: https://job.career-tasu.jp/guide/step/136/
+  - code: coding_test
+    label: {ja: コーディングテスト, en: Coding test, zh: 编程测试}
+    maps_to: assessment
+    tracks: [newgrad, midcareer, intern]
+    verified: false
+    source_url: null
+  - code: recorded_interview
+    label: {ja: 録画面接, en: Recorded interview, zh: 录播面试}
+    maps_to: assessment
+    tracks: [newgrad]
+    verified: false
+    source_url: https://careers.rtx.com/global/en/recruitment-fraud
+  - code: group_discussion
+    label: {ja: グループディスカッション, en: Group discussion, zh: 小组讨论}
+    maps_to: interviewing
+    tracks: [newgrad]
+    verified: false
+    source_url: null
+  - code: interview_first
+    label: {ja: 一次面接, en: First interview, zh: 一面}
+    maps_to: interviewing
+    tracks: [newgrad, midcareer]
+    verified: true
+    source_url: https://www.aidem.co.jp/business/reterm/saiyo-khowhow/20191105/index.html
+  - code: interview_second
+    label: {ja: 二次面接, en: Second interview, zh: 二面}
+    maps_to: interviewing
+    tracks: [newgrad, midcareer]
+    verified: true
+    source_url: https://www.aidem.co.jp/business/reterm/saiyo-khowhow/20191105/index.html
+  - code: interview_final
+    label: {ja: 最終面接, en: Final interview, zh: 终面}
+    maps_to: interviewing
+    tracks: [newgrad, midcareer]
+    verified: true
+    source_url: https://www.aidem.co.jp/business/reterm/saiyo-khowhow/20191105/index.html
+  - code: offer_informal
+    label: {ja: 内々定, en: Informal offer, zh: 非正式录用}
+    maps_to: offer
+    tracks: [newgrad]
+    verified: true
+    source_url: https://vollect.net/hrpedia/job-offer-email/
+  - code: offer_meeting
+    label: {ja: オファー面談, en: Offer meeting, zh: offer 面谈}
+    maps_to: offer
+    tracks: [newgrad, midcareer]
+    verified: true
+    source_url: https://vollect.net/hrpedia/job-offer-email/
+  - code: offer_accepted
+    label: {ja: 内定承諾, en: Offer accepted, zh: 接受录用}
+    maps_to: accepted
+    tracks: [newgrad, midcareer]
+    verified: true
+    source_url: https://marugotoinc.jp/blog/followmail/
+  - code: offer_formal
+    label: {ja: 内定, en: Formal offer, zh: 正式录用}
+    maps_to: accepted
+    tracks: [newgrad]
+    verified: true
+    source_url: https://www.cas.go.jp/jp/seisaku/shushoku_katsudou_yousei/index.html
+  - code: joined
+    label: {ja: 入社, en: Joined, zh: 入职}
+    maps_to: joined
+    tracks: [newgrad, midcareer]
+    verified: true
+    source_url: https://www.cas.go.jp/jp/seisaku/shushoku_katsudou_yousei/index.html
+
+  # ---------------------------------------------------------------- mid-career (design assumption)
+  - code: casual_interview
+    label: {ja: カジュアル面談, en: Casual conversation, zh: 非正式交流}
+    maps_to: considering
+    tracks: [midcareer]
+    verified: false
+    source_url: null
+  - code: take_home
+    label: {ja: 技術課題, en: Take-home assignment, zh: 技术作业}
+    maps_to: assessment
+    tracks: [midcareer]
+    verified: false
+    source_url: null
+  - code: resignation_negotiation
+    label: {ja: 退職交渉, en: Resignation negotiation, zh: 离职协商}
+    maps_to: accepted
+    tracks: [midcareer]
+    verified: false
+    source_url: null
+
+  # ---------------------------------------------------------------- internship (mirrors new grad)
+  - code: intern_entry
+    label: {ja: インターン応募, en: Internship application, zh: 实习申请}
+    maps_to: applied
+    tracks: [intern]
+    verified: false
+    source_url: null
+  - code: intern_interview
+    label: {ja: インターン面接, en: Internship interview, zh: 实习面试}
+    maps_to: interviewing
+    tracks: [intern]
+    verified: false
+    source_url: null
+  - code: intern_offer
+    label: {ja: インターン参加確定, en: Internship confirmed, zh: 实习确定}
+    maps_to: offer
+    tracks: [intern]
+    verified: false
+    source_url: null

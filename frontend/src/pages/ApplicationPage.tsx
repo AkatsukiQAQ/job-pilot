@@ -8,6 +8,7 @@ import {
   ClipboardCheck,
   ExternalLink,
   FileText,
+  Pencil,
   StickyNote,
   Trash2,
   Users,
@@ -29,20 +30,24 @@ import {
   useDeleteApplication,
   useDeleteEvent,
   useMeta,
+  useRenameCompany,
   useSetStatus,
   useUpdateApplication,
   useUpdateEvent,
 } from '@/hooks/useBoard';
 import { ApiError, apiMessage } from '@/lib/api';
+import { useVerdict } from '@/hooks/useReview';
 import { useCampaign } from '@/lib/campaign';
-import { fmtDate, fmtDateTime, isoToZonedInput, nowInputInTz, zonedInputToIso } from '@/lib/format';
+import { dateInputToIso, fmtDate, fmtDateTime, isoToDateInput, todayInputInTz } from '@/lib/format';
 import { useT } from '@/lib/i18n';
 import { STATUS_ORDER } from '@/lib/status';
 import { useToast } from '@/lib/toast';
 import type { ApplicationDetail, EventIn, EventOut, EventType, Status } from '@/lib/types';
 
 const AUTO = '__auto__';
-const REVIEW_THRESHOLD = 0.7;
+// 'note' left the timeline when the standing note became editable in place; the other two are
+// written by the sync service, never by hand.
+const EVENT_TYPES_HIDDEN = new Set<EventType>(['note', 'followup_needed', 'portal_check_required']);
 
 const EVENT_ICON: Partial<Record<EventType, typeof Circle>> = {
   interview: Users,
@@ -142,7 +147,7 @@ function EventForm({
   const { t } = useT();
   const meta = useMeta();
   const [type, setType] = useState<EventType | ''>(initial?.event_type ?? meta.data?.event_types[0] ?? '');
-  const [when, setWhen] = useState(() => (initial ? isoToZonedInput(initial.occurred_at, tz) : nowInputInTz(tz)));
+  const [when, setWhen] = useState(() => (initial ? isoToDateInput(initial.occurred_at, tz) : todayInputInTz(tz)));
   const [summary, setSummary] = useState(initial?.summary ?? '');
   const [invalid, setInvalid] = useState(false);
   const submit = (e: FormEvent) => {
@@ -152,20 +157,22 @@ function EventForm({
       return;
     }
     setInvalid(false);
-    onSubmit({ event_type: type, occurred_at: zonedInputToIso(when, tz), summary: summary.trim() || null });
+    onSubmit({ event_type: type, occurred_at: dateInputToIso(when, tz), summary: summary.trim() || null });
   };
   return (
     <form onSubmit={submit} className="grid gap-3 md:grid-cols-3">
       <Field label={t('application.events.type')}>
         <select className={inputClass} value={type} onChange={(e) => setType(e.target.value as EventType)}>
-          {(meta.data?.event_types ?? []).map((et) => (
-            <option key={et} value={et}>{t(`event.${et}`)}</option>
-          ))}
+          {(meta.data?.event_types ?? [])
+            .filter((et) => !EVENT_TYPES_HIDDEN.has(et))
+            .map((et) => (
+              <option key={et} value={et}>{t(`event.${et}`)}</option>
+            ))}
         </select>
       </Field>
-      <Field label={t('application.events.time')}>
-        <input className={inputClass} type="datetime-local" value={when} onChange={(e) => setWhen(e.target.value)} />
-        <p className="mt-1 text-xs text-ink-500">{t('time.tz_hint', { tz })}</p>
+      <Field label={t('application.events.date')}>
+        <input className={inputClass} type="date" value={when} onChange={(e) => setWhen(e.target.value)} />
+        <p className="mt-1 text-xs text-ink-500">{t('time.date_hint', { tz })}</p>
       </Field>
       <Field label={`${t('application.events.summary')} (${t('common.optional')})`}>
         <input className={inputClass} maxLength={120} value={summary} onChange={(e) => setSummary(e.target.value)} />
@@ -191,23 +198,26 @@ export function ApplicationPage() {
   const meta = useMeta();
   const q = useApplication(id);
   const { campaigns, current, select, loaded } = useCampaign();
-  const addNote = useAddEvent(id);
   const addEvent = useAddEvent(id);
   const updateEvent = useUpdateEvent(id);
   const setStatus = useSetStatus(id);
   const toast = useToast();
   const update = useUpdateApplication(id);
+  const verdict = useVerdict();
   const del = useDeleteApplication(id);
+  const rename = useRenameCompany();
   const delEvent = useDeleteEvent(id);
   const [editing, setEditing] = useState(false);
   const [editingFields, setEditingFields] = useState(false);
   const [logging, setLogging] = useState(false);
-  const [accepted, setAccepted] = useState<Set<number>>(new Set());
   const [confirmedAt, setConfirmedAt] = useState<string | null>(null);
-  const [noteText, setNoteText] = useState('');
+  const [editingNote, setEditingNote] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [deletingEventId, setDeletingEventId] = useState<number | null>(null);
   const [editingEventId, setEditingEventId] = useState<number | null>(null);
+  const [noteText, setNoteText] = useState(() => q.data?.notes ?? '');
+  const [renaming, setRenaming] = useState(false);
+  const [companyName, setCompanyName] = useState('');
   const tz = current?.tz ?? meta.data?.tz ?? 'UTC';
   const ready = Boolean(meta.data) && loaded;
 
@@ -317,7 +327,54 @@ export function ApplicationPage() {
               <div className="text-[11px] font-semibold uppercase tracking-[0.12em] text-ink-500">
                 {t('application.eyebrow')} · {campaignName}
               </div>
-              <h1 className="serif mt-0.5 text-3xl font-medium tracking-tight text-ink-900">{app.company}</h1>
+              {renaming ? (
+                <form
+                  className="mt-1 flex flex-wrap items-center gap-2"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const name = companyName.trim();
+                    if (!name || name === app.company) return setRenaming(false);
+                    rename.mutate(
+                      { companyId: app.company_id, name },
+                      {
+                        onSuccess: () => {
+                          setRenaming(false);
+                          toast.show(t('toast.company_renamed'));
+                        },
+                      },
+                    );
+                  }}
+                >
+                  <input
+                    className={inputClass}
+                    style={{ width: 'auto' }}
+                    value={companyName}
+                    autoFocus
+                    aria-label={t('application.company.rename')}
+                    onChange={(e) => setCompanyName(e.target.value)}
+                  />
+                  <Button size="sm" type="submit" disabled={rename.isPending}>{t('common.save')}</Button>
+                  <Button size="sm" variant="ghost" onClick={() => setRenaming(false)}>{t('common.cancel')}</Button>
+                  <span className="basis-full text-[11px] text-ink-500">{t('application.company.rename.hint')}</span>
+                </form>
+              ) : (
+                <div className="mt-0.5 flex items-center gap-2">
+                  <h1 className="serif text-3xl font-medium tracking-tight text-ink-900">{app.company}</h1>
+                  <button
+                    type="button"
+                    title={t('application.company.rename')}
+                    aria-label={t('application.company.rename')}
+                    className="rounded-lg p-1 text-ink-400 hover:bg-cream-200 hover:text-ink-700"
+                    onClick={() => {
+                      setCompanyName(app.company);
+                      setRenaming(true);
+                    }}
+                  >
+                    <Pencil size={14} />
+                  </button>
+                </div>
+              )}
+              {rename.isError ? <Alert tone="error">{apiMessage(t, rename.error)}</Alert> : null}
               <div className="mt-2 flex flex-wrap items-center gap-2">
                 {app.role ? <span className="text-sm text-ink-700">{app.role}</span> : null}
                 <Pill>{t(`track.${app.track}`)}</Pill>
@@ -458,7 +515,7 @@ export function ApplicationPage() {
               <ol className="relative ml-3 space-y-2 border-l border-dashed border-cream-400 pl-6 text-sm">
                 {[...app.events].reverse().map((e) => {
                   const Icon = EVENT_ICON[e.event_type] ?? Circle;
-                  const needsReview = !e.user_confirmed && e.confidence < REVIEW_THRESHOLD && !accepted.has(e.event_id);
+                  const needsReview = e.needs_review;
                   const expanded = editingEventId === e.event_id;
                   return (
                     <li key={e.event_id} className="relative">
@@ -484,10 +541,18 @@ export function ApplicationPage() {
                         }}
                       >
                         <div className="flex items-start gap-3">
-                          <span className="w-52 shrink-0 font-mono text-xs text-ink-500">{fmtDateTime(e.occurred_at, tz, lang)}</span>
+                          <span className="w-32 shrink-0 font-mono text-xs text-ink-500">{fmtDate(e.occurred_at, tz, lang)}</span>
                           <div className="min-w-0 flex-1">
                             <div className="text-ink-900">{t(`event.${e.event_type}`)}</div>
                             {e.summary ? <div className="text-xs text-ink-500">{e.summary}</div> : null}
+                            {e.email_subject ? (
+                              <div className="mt-1.5 rounded-r-lg border-l-2 border-cream-400 bg-cream-100 px-2.5 py-1.5">
+                                <div className="text-[10px] font-semibold uppercase tracking-wider text-ink-500">
+                                  {t('event.subject')}
+                                </div>
+                                <div className="text-xs text-ink-700 [overflow-wrap:anywhere]">{e.email_subject}</div>
+                              </div>
+                            ) : null}
                           </div>
                           <SourceBadge source={e.source} />
                         </div>
@@ -504,25 +569,29 @@ export function ApplicationPage() {
                             <Button
                               size="sm"
                               variant="ghost"
+                              disabled={verdict.isPending || e.msg_id === null}
                               onClick={(ev) => {
                                 ev.stopPropagation();
-                                setAccepted((s) => new Set(s).add(e.event_id));
+                                if (e.msg_id === null) return;
+                                verdict.mutate(
+                                  { msgId: e.msg_id, body: { verdict: 'accept' } },
+                                  { onSuccess: () => toast.show(t('application.events.accept')) },
+                                );
                               }}
                             >
                               {t('application.events.accept')}
                             </Button>
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              onClick={(ev) => {
-                                ev.stopPropagation();
-                                if (!expanded) toggleEvent(e.event_id);
-                              }}
+                            {/* Re-attaching a message needs the candidate list and the confirm
+                                card, so it happens on the review page rather than here. */}
+                            <Link
+                              to="/review"
+                              className="text-xs text-ink-500 underline decoration-cream-400"
+                              onClick={(ev) => ev.stopPropagation()}
                             >
                               {t('application.events.correct')}
-                            </Button>
+                            </Link>
                           </div>
-                        ) : (e.user_confirmed || accepted.has(e.event_id)) && e.confidence < REVIEW_THRESHOLD ? (
+                        ) : e.user_confirmed && e.confidence < (meta.data?.review_threshold ?? 0.7) ? (
                           <div className="mt-1.5 text-xs text-ink-500">{t('application.events.confirmed_by_user')}</div>
                         ) : null}
                       {expanded ? (
@@ -597,42 +666,79 @@ export function ApplicationPage() {
         </div>
         <div className="space-y-4 lg:col-span-4">
           <PaperCard>
-            <h2 className="hand-body mb-2 text-lg text-ink-900">{t('application.notes')}</h2>
-            {app.notes ? <p className="whitespace-pre-wrap text-sm text-ink-700">{app.notes}</p> : null}
-            {addNote.isError ? <div className="mt-2"><Alert tone="error">{apiMessage(t, addNote.error)}</Alert></div> : null}
-            <textarea
-              className={`${inputClass} hand-body mt-2 resize-y text-[15px] leading-[1.75]`}
-              rows={3}
-              maxLength={120}
-              placeholder={t('application.notes.placeholder')}
-              value={noteText}
-              onChange={(e) => setNoteText(e.target.value)}
-            />
-            <div className="mt-1 flex items-center justify-between">
-              <span className="text-[11px] text-ink-500">{t('common.chars_left', { n: 120 - noteText.length })}</span>
-              <Button
-                size="sm"
-                disabled={!noteText.trim() || addNote.isPending}
-                onClick={() =>
-                  addNote.mutate(
-                    { event_type: 'note', occurred_at: new Date().toISOString(), summary: noteText.trim() },
-                    {
-                      onSuccess: () => {
-                        setNoteText('');
-                        toast.show(t('toast.note_saved'));
-                      },
-                    },
-                  )
-                }
-              >
-                {t('application.notes.save_as_event')}
-              </Button>
+            <div className="mb-2 flex items-baseline justify-between gap-2">
+              <h2 className="hand-body text-lg text-ink-900">{t('application.notes')}</h2>
+              {editingNote ? null : (
+                <Button size="sm" variant="ghost" onClick={() => setEditingNote(true)}>
+                  {app.notes ? t('application.notes.edit') : t('common.add')}
+                </Button>
+              )}
             </div>
+            {editingNote ? (
+              <>
+                <textarea
+                  className={`${inputClass} hand-body resize-y text-[15px] leading-[1.75]`}
+                  rows={5}
+                  value={noteText}
+                  placeholder={t('application.notes.placeholder')}
+                  onChange={(e) => setNoteText(e.target.value)}
+                />
+                {update.isError ? (
+                  <div className="mt-2">
+                    <Alert tone="error">{apiMessage(t, update.error)}</Alert>
+                  </div>
+                ) : null}
+                <div className="mt-2 flex justify-end gap-2">
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => {
+                      update.reset();
+                      setNoteText(app.notes ?? '');
+                      setEditingNote(false);
+                    }}
+                  >
+                    {t('common.cancel')}
+                  </Button>
+                  <Button
+                    size="sm"
+                    disabled={update.isPending}
+                    onClick={() =>
+                      update.mutate(
+                        {
+                          company_name: app.company,
+                          role: app.role,
+                          track: app.track,
+                          job_url: app.job_url,
+                          notes: noteText.trim() || null,
+                          portal_url: app.portal_url,
+                          deadline_at: app.deadline_at,
+                          next_action: app.next_action,
+                          next_action_due: app.next_action_due,
+                        },
+                        {
+                          onSuccess: () => {
+                            setEditingNote(false);
+                            toast.show(t('toast.notes_saved'));
+                          },
+                        },
+                      )
+                    }
+                  >
+                    {t('common.save')}
+                  </Button>
+                </div>
+              </>
+            ) : app.notes ? (
+              <p className="whitespace-pre-wrap text-sm text-ink-700 [overflow-wrap:anywhere]">{app.notes}</p>
+            ) : (
+              <p className="text-sm text-ink-500">{t('application.notes.empty')}</p>
+            )}
           </PaperCard>
           <PaperCard>
             <dl className="space-y-2 text-xs text-ink-700">
-              <div className="flex justify-between gap-2"><dt className="text-ink-500">{t('application.applied_at')}</dt><dd className="font-mono">{app.applied_at ? fmtDateTime(app.applied_at, tz, lang) : t('common.none')}</dd></div>
-              <div className="flex justify-between gap-2"><dt className="text-ink-500">{t('application.created_at')}</dt><dd className="font-mono">{fmtDateTime(app.created_at, tz, lang)}</dd></div>
+              <div className="flex justify-between gap-2"><dt className="text-ink-500">{t('application.applied_at')}</dt><dd className="font-mono">{app.applied_at ? fmtDate(app.applied_at, tz, lang) : t('common.none')}</dd></div>
+              <div className="flex justify-between gap-2"><dt className="text-ink-500">{t('application.created_at')}</dt><dd className="font-mono">{fmtDate(app.created_at, tz, lang)}</dd></div>
             </dl>
           </PaperCard>
         </div>

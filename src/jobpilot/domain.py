@@ -19,12 +19,16 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 
 class CampaignKind(StrEnum):
-    """Kind of job-search cycle (campaign.kind)."""
+    """Kind of job-search cycle (campaign.kind).
+
+    Three kinds, because that is how a cycle is actually run: a school-leaver cycle (internships
+    belong to it -- same calendar, same employers, often the same thread), a cycle run from a job
+    one already has, and contract work, which has no selection pipeline worth the name.
+    """
 
     NEWGRAD = "newgrad"
     MIDCAREER = "midcareer"
-    INTERN = "intern"
-    OTHER = "other"
+    CONTRACT = "contract"
 
 
 class Track(StrEnum):
@@ -92,26 +96,81 @@ class EventSource(StrEnum):
 
 
 class EmailCategory(StrEnum):
-    """email_classification.category (18 values)."""
+    """What one message *does* to a selection process (6 values).
 
-    APPLICATION_ACK = "application_ack"
-    VIEWED = "viewed"
-    SCREENING_PASS = "screening_pass"
-    ASSESSMENT_INVITE = "assessment_invite"
-    SCHEDULING_REQUEST = "scheduling_request"
-    INTERVIEW_CONFIRMED = "interview_confirmed"
-    RESULT_NOTICE = "result_notice"  # "results are out" without pass/fail wording -> LLM or review
+    The earlier eighteen mixed four different questions into one answer -- what kind of mail it
+    is (newsletter), which stage it announces (interview_confirmed), how a stage came out
+    (screening_pass) and what the reader must now do (scheduling_request). A classifier asked a
+    muddled question answers "other", which is what it did to 324 of 510 messages.
+
+    These six answer one question: which step of the process does this message create or change.
+    Everything else moved to fields that can hold it properly -- ``Direction`` for who sent it,
+    ``StepKind`` for which kind of step, ``MailState`` for what the message says about it, and
+    ``Outcome`` for how it came out.
+    """
+
+    APPLIED = "applied"  # the application itself is acknowledged
+    INTERVIEW = "interview"  # a meeting is proposed, fixed, moved, cancelled or reminded of
+    TASK = "task"  # something to hand in: entry sheet, assignment, web test
+    RESULT = "result"  # a step came out one way or another (see Outcome)
+    PORTAL = "portal"  # the answer is on a site; the mail itself says nothing
+    OTHER = "other"  # no bearing on any selection process
+
+
+class Direction(StrEnum):
+    """Who sent it. Our own mail never changes a state -- it records that we replied."""
+
+    INBOUND = "inbound"
+    OUTBOUND = "outbound"
+
+
+class StepKind(StrEnum):
+    """Which kind of step a message is about. Null when the mail does not say."""
+
+    SCREENING = "screening"  # document screening
+    TASK = "task"  # entry sheet, assignment, web test
+    CASUAL = "casual"  # a casual chat, not assessed
+    INTRO = "intro"
+    HR = "hr"
+    TECHNICAL = "technical"
+    LIVE_CODING = "live_coding"
+    FINAL = "final"
+    OFFER_MEETING = "offer_meeting"  # the meeting that follows an offer
+
+
+class MailState(StrEnum):
+    """What an ``interview`` message says about the meeting. Not the step's own state."""
+
+    SCHEDULING = "scheduling"  # pick a time
+    SET = "set"  # a time is fixed
+    CHANGED = "changed"
+    CANCELLED = "cancelled"
+    REMINDER = "reminder"  # a nudge about a meeting that should already be known
+
+
+class Outcome(StrEnum):
+    """How a step came out, when the message is a ``result``."""
+
+    PASS = "pass"
+    FAIL = "fail"
     OFFER = "offer"
-    OFFER_DOCS = "offer_docs"
-    REJECTION = "rejection"
-    WITHDRAWAL_ACK = "withdrawal_ack"
-    PORTAL_UPDATE = "portal_update"
-    REMINDER = "reminder"
-    EVENT = "event"
-    OUTREACH = "outreach"
-    NEWSLETTER = "newsletter"
-    SYSTEM = "system"
-    OTHER = "other"
+    PENDING = "pending"  # "a decision exists" without saying which way
+    # The user stepped out of the process themselves. Not a fail -- nobody rejected anything --
+    # and emphatically not an `applied`, which is where a withdrawal landed while this value was
+    # missing, leaving the board showing a live process the user had already left. The ledger has
+    # carried EventType.WITHDRAWN since Phase 1; this is the mail-level half of it (decision
+    # D49). The wordings that mean it live in the region packs, as every wording does.
+    WITHDRAWN = "withdrawn"
+
+
+class StepState(StrEnum):
+    """selection_step.auto_state / user_state."""
+
+    SCHEDULING = "scheduling"
+    SET = "set"
+    PASSED = "passed"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
 
 
 class SourceHealth(StrEnum):
@@ -127,15 +186,36 @@ class ClassifyMethod(StrEnum):
     LLM = "llm"
 
 
+class CalendarEventStatus(StrEnum):
+    """calendar_event.status, mirroring the provider's own three."""
+
+    CONFIRMED = "confirmed"
+    TENTATIVE = "tentative"
+    CANCELLED = "cancelled"
+
+
+class MatchedBy(StrEnum):
+    """How a calendar entry was tied to an application; kept so a wrong tie can be traced."""
+
+    ORGANIZER_DOMAIN = "organizer_domain"
+    ATTENDEE_DOMAIN = "attendee_domain"
+    TITLE_ALIAS = "title_alias"
+    MANUAL = "manual"
+
+
 class ReviewReason(StrEnum):
     LOW_CONFIDENCE = "low_confidence"
     AMBIGUOUS_COMPANY = "ambiguous_company"
     THREAD_COMPANY_CONFLICT = "thread_company_conflict"
     UNKNOWN_COMPANY = "unknown_company"
+    NO_APPLICATION = "no_application"
     CURRENT_EMPLOYER = "current_employer"
     UNVERIFIED_RULE = "unverified_rule"
     LLM_ERROR = "llm_error"
     INJECTION_SUSPECTED = "injection_suspected"
+    # The platform was recognised and nothing else could be read. Recorded as a confident
+    # "other" before 0004, which is how mail nobody could read became mail nobody saw.
+    UNREADABLE = "unreadable"
 
 
 class StatusSetBy(StrEnum):
@@ -212,37 +292,99 @@ STATUS_RANK: Final[dict[ApplicationStatus, int]] = {
     ApplicationStatus.REJECTED: 10,
 }
 
-# Default event for a category when a phrase entry does not override it. None = no event.
+# Default event for a category when nothing more specific is known. None = no event.
 CATEGORY_DEFAULT_EVENT: Final[dict[EmailCategory, EventType | None]] = {
-    EmailCategory.APPLICATION_ACK: EventType.ACK,
-    EmailCategory.VIEWED: EventType.VIEWED,
-    EmailCategory.SCREENING_PASS: EventType.PASS,
-    EmailCategory.ASSESSMENT_INVITE: EventType.ASSESSMENT,
-    EmailCategory.SCHEDULING_REQUEST: EventType.SCHEDULING,
-    EmailCategory.INTERVIEW_CONFIRMED: EventType.INTERVIEW,
-    EmailCategory.RESULT_NOTICE: None,
-    EmailCategory.OFFER: EventType.OFFER,
-    EmailCategory.OFFER_DOCS: EventType.OFFER,
-    EmailCategory.REJECTION: EventType.REJECTION,
-    EmailCategory.WITHDRAWAL_ACK: EventType.WITHDRAWN,
-    EmailCategory.PORTAL_UPDATE: EventType.PORTAL_CHECK_REQUIRED,
-    EmailCategory.REMINDER: None,
-    EmailCategory.EVENT: EventType.NOTE,
-    EmailCategory.OUTREACH: EventType.NOTE,
-    EmailCategory.NEWSLETTER: None,
-    EmailCategory.SYSTEM: None,
+    EmailCategory.APPLIED: EventType.ACK,
+    EmailCategory.INTERVIEW: EventType.INTERVIEW,
+    EmailCategory.TASK: EventType.ASSESSMENT,
+    # A result without an outcome says only that a decision exists; which event it is depends on
+    # which way it went, so the detail-aware default_event() below answers it.
+    EmailCategory.RESULT: None,
+    EmailCategory.PORTAL: EventType.PORTAL_CHECK_REQUIRED,
     EmailCategory.OTHER: None,
 }
 
-# Categories that never create applications or events (stored for search only).
-NON_PROCESS_CATEGORIES: Final[frozenset[EmailCategory]] = frozenset(
-    {EmailCategory.NEWSLETTER, EmailCategory.SYSTEM, EmailCategory.OTHER, EmailCategory.REMINDER}
-)
+# Which event a meeting of this kind puts on the timeline.
+_KIND_EVENT: Final[dict[StepKind, EventType]] = {
+    StepKind.SCREENING: EventType.DOCUMENT_SCREENING,
+    StepKind.TASK: EventType.ASSESSMENT,
+    StepKind.CASUAL: EventType.CASUAL_INTERVIEW,
+    StepKind.INTRO: EventType.CASUAL_INTERVIEW,
+    StepKind.HR: EventType.INTERVIEW,
+    StepKind.TECHNICAL: EventType.INTERVIEW,
+    StepKind.LIVE_CODING: EventType.INTERVIEW,
+    StepKind.FINAL: EventType.FINAL_INTERVIEW,
+    StepKind.OFFER_MEETING: EventType.OFFER_MEETING,
+}
+
+_OUTCOME_EVENT: Final[dict[Outcome, EventType | None]] = {
+    Outcome.PASS: EventType.PASS,
+    Outcome.FAIL: EventType.REJECTION,
+    Outcome.OFFER: EventType.OFFER,
+    Outcome.PENDING: None,
+    Outcome.WITHDRAWN: EventType.WITHDRAWN,
+}
+
+
+def default_event(
+    category: EmailCategory,
+    *,
+    state: MailState | None = None,
+    outcome: Outcome | None = None,
+    kind: StepKind | None = None,
+    direction: Direction = Direction.INBOUND,
+) -> EventType | None:
+    """The timeline entry a message earns, read off the four fields rather than the category.
+
+    The category alone cannot answer it: an ``interview`` that asks for a time and one that
+    fixes a time are different lines on a timeline, and a ``result`` is a pass or a rejection
+    depending on a field the category does not carry.
+    """
+    if category is EmailCategory.RESULT:
+        return _OUTCOME_EVENT.get(outcome) if outcome is not None else None
+    if category is EmailCategory.TASK:
+        # Our own mail about a task is the moment we handed it in.
+        return EventType.ES_SUBMITTED if direction is Direction.OUTBOUND else EventType.ASSESSMENT
+    if category is EmailCategory.INTERVIEW:
+        if direction is Direction.OUTBOUND:
+            return None  # replying about a time is not a step of the process
+        if state is MailState.SCHEDULING:
+            return EventType.SCHEDULING
+        if state is MailState.CANCELLED:
+            return EventType.NOTE
+        return _KIND_EVENT.get(kind, EventType.INTERVIEW) if kind else EventType.INTERVIEW
+    return CATEGORY_DEFAULT_EVENT[category]
+
+
+# The one category that never creates an application, an event or a queue item: mail with no
+# bearing on any selection process. Everything else is worth a human's attention when it cannot
+# be placed automatically (decision D40).
+NON_PROCESS_CATEGORIES: Final[frozenset[EmailCategory]] = frozenset({EmailCategory.OTHER})
+
+# The track a new application starts on when the mail itself says nothing. Contract work has no
+# track of its own -- application.track keeps its Phase 1 values -- so it lands in "other".
+KIND_DEFAULT_TRACK: Final[dict[CampaignKind, Track]] = {
+    CampaignKind.NEWGRAD: Track.NEWGRAD,
+    CampaignKind.MIDCAREER: Track.MIDCAREER,
+    CampaignKind.CONTRACT: Track.OTHER,
+}
 
 # Statuses in which silence from the company is meaningful (follow-up / ghosted checks).
 SILENCE_STATUSES: Final[frozenset[ApplicationStatus]] = frozenset(
     {ApplicationStatus.APPLIED, ApplicationStatus.ASSESSMENT, ApplicationStatus.INTERVIEWING}
 )
+
+# Confidence below which an automatic classification waits for a human verdict. Settings.
+# review_threshold overrides it; this constant is the single default every layer shares so the
+# status engine, the API and the frontend cannot drift apart.
+DEFAULT_REVIEW_THRESHOLD: Final[float] = 0.7
+
+# email_classification.user_verdict. The CHECK in 0001_init.sql holds the same three values;
+# they live here because both the review service that writes them and the pipeline that
+# respects them need the names, and the pipeline cannot import the service.
+VERDICT_ACCEPTED: Final[str] = "accepted"
+VERDICT_CORRECTED: Final[str] = "corrected"
+VERDICT_REJECTED: Final[str] = "rejected"
 
 # ---------------------------------------------------------------------------- row models
 
@@ -409,6 +551,52 @@ class ApplicationEvent(_Row):
     created_at: datetime
 
 
+class SelectionStepCreate(BaseModel):
+    """One step of one process: document screening, a casual chat, a technical round, an assignment.
+
+    The step is the mutable half of the model and ``application_event`` is the immutable half.
+    A message appends evidence to the ledger and moves the step; the step is what the board
+    reads. ``user_state`` beats ``auto_state`` for the same reason ``user_status`` beats
+    ``auto_status``: a human who looked at the portal knows more than the mail did.
+    """
+
+    application_id: int
+    seq: int = Field(ge=1)
+    kind: StepKind | None = None
+    auto_state: StepState = StepState.SCHEDULING
+    user_state: StepState | None = None
+    occurred_on: str | None = None  # local date (YYYY-MM-DD); never a timestamp
+    scheduled_at: datetime | None = None  # the one field that keeps a clock time
+    deadline_at: datetime | None = None
+    submitted_on: str | None = None  # local date we handed the task in
+    meeting_url: str | None = None
+    portal_url: str | None = None
+    source_msg_id: int | None = None
+    note: str | None = None
+
+
+class SelectionStep(SelectionStepCreate):
+    model_config = ConfigDict(from_attributes=True)
+
+    step_id: int
+    created_at: datetime
+    updated_at: datetime
+
+    @property
+    def state(self) -> StepState:
+        """What the board shows: the human's word when there is one."""
+        return self.user_state or self.auto_state
+
+    @property
+    def is_open(self) -> bool:
+        """Still in play -- a result notice resolves the most recent of these."""
+        return self.state in {StepState.SCHEDULING, StepState.SET}
+
+    @classmethod
+    def from_row(cls, row: sqlite3.Row) -> SelectionStep:
+        return cls.model_validate(dict(row))
+
+
 class EmailAccount(_Row):
     account_id: int
     email: str
@@ -421,6 +609,67 @@ class EmailAccount(_Row):
     enabled: bool = True
     created_at: datetime
     last_sync_at: datetime | None = None
+
+
+class CalendarAccount(_Row):
+    """One authorised calendar. Separate from EmailAccount: separate grant, separate cursor."""
+
+    account_id: int
+    email: str
+    label: str | None = None
+    provider: Literal["google"] = "google"
+    token_ref: str
+    calendar_id: str = "primary"
+    sync_token: str | None = None
+    enabled: bool = True
+    created_at: datetime
+    last_sync_at: datetime | None = None
+
+
+class CalendarEventCreate(BaseModel):
+    account_id: int
+    provider_event_id: str
+    ical_uid: str | None = None
+    status: CalendarEventStatus = CalendarEventStatus.CONFIRMED
+    starts_at: datetime
+    ends_at: datetime | None = None
+    is_all_day: bool = False
+    title: str = ""
+    title_public: str = ""
+    organizer_addr: str | None = None
+    organizer_domain: str | None = None
+    attendee_domains: list[str] = Field(default_factory=list)
+    location_public: str | None = None
+
+
+class CalendarEvent(_Row):
+    cal_event_id: int
+    account_id: int
+    provider_event_id: str
+    ical_uid: str | None = None
+    status: CalendarEventStatus
+    starts_at: datetime
+    ends_at: datetime | None = None
+    is_all_day: bool = False
+    title: str = ""
+    title_public: str = ""
+    organizer_addr: str | None = None
+    organizer_domain: str | None = None
+    attendee_domains: list[str] = Field(default_factory=list)
+    location_public: str | None = None
+    application_id: int | None = None
+    matched_by: MatchedBy | None = None
+    event_id: int | None = None
+    updated_at: datetime
+
+    @field_validator("attendee_domains", mode="before")
+    @classmethod
+    def _parse_domains(cls, v: Any) -> Any:
+        return _json_or_default(v, [])
+
+    @classmethod
+    def from_row(cls, row: sqlite3.Row) -> CalendarEvent:
+        return cls.model_validate(dict(row))
 
 
 class EmailMessageCreate(BaseModel):
@@ -500,6 +749,12 @@ class EmailClassificationCreate(BaseModel):
     category: EmailCategory
     confidence: float = Field(ge=0.0, le=1.0)
     method: ClassifyMethod
+    # The three fields the six categories deliberately do not encode. Null means the message did
+    # not say, which is different from a default.
+    direction: Direction = Direction.INBOUND
+    step_kind: StepKind | None = None
+    mail_state: MailState | None = None
+    outcome: Outcome | None = None
     company: str | None = None
     company_slug: str | None = None
     role: str | None = None
@@ -556,15 +811,24 @@ class SourceState(_Row):
 
 __all__ = [
     "CATEGORY_DEFAULT_EVENT",
+    "DEFAULT_REVIEW_THRESHOLD",
     "EVENT_STATUS",
+    "KIND_DEFAULT_TRACK",
     "NON_PROCESS_CATEGORIES",
     "SILENCE_STATUSES",
     "STATUS_RANK",
+    "VERDICT_ACCEPTED",
+    "VERDICT_CORRECTED",
+    "VERDICT_REJECTED",
     "AliasKind",
     "Application",
     "ApplicationCreate",
     "ApplicationEvent",
     "ApplicationStatus",
+    "CalendarAccount",
+    "CalendarEvent",
+    "CalendarEventCreate",
+    "CalendarEventStatus",
     "Campaign",
     "CampaignCreate",
     "CampaignKind",
@@ -572,6 +836,7 @@ __all__ = [
     "Company",
     "CompanyAlias",
     "CompanyCreate",
+    "Direction",
     "EmailAccount",
     "EmailCategory",
     "EmailClassification",
@@ -582,12 +847,20 @@ __all__ = [
     "EventSource",
     "EventType",
     "Lang",
+    "MailState",
+    "MatchedBy",
     "Origin",
+    "Outcome",
     "PiiKind",
     "RawFormat",
     "ReviewReason",
+    "SelectionStep",
+    "SelectionStepCreate",
     "SourceHealth",
     "SourceState",
     "StatusSetBy",
+    "StepKind",
+    "StepState",
     "Track",
+    "default_event",
 ]

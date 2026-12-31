@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
+from functools import lru_cache
 from typing import Annotated, Any
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Query, Request
 
 from jobpilot.domain import (
     Application,
@@ -16,14 +17,21 @@ from jobpilot.domain import (
     Campaign,
     CampaignCreate,
     CampaignKind,
+    EmailCategory,
+    EventSource,
     EventType,
+    Origin,
     Track,
 )
 from jobpilot.regions import get_region_pack, list_region_packs
 from jobpilot.services import manual, status
+from jobpilot.services import review as review_service
 from jobpilot.settings import Settings
-from jobpilot.store.db import connect, to_iso
-from jobpilot.store.repo import ApplicationRepo, CampaignRepo, EventRepo
+from jobpilot.store.db import to_iso
+from jobpilot.store.repo import ApplicationRepo, CampaignRepo, CompanyRepo, EventRepo
+from jobpilot.web.deps import Conn, get_conn
+from jobpilot.web.deps import error as _error
+from jobpilot.web.deps import settings_of as _settings
 from jobpilot.web.schemas import (
     ApplicationDetail,
     ApplicationIn,
@@ -32,39 +40,21 @@ from jobpilot.web.schemas import (
     CampaignDeleteOut,
     CampaignIn,
     CampaignOut,
+    CompanyOut,
+    CompanyPatch,
     DashboardOut,
     DeleteOut,
     EventIn,
     EventOut,
     MetaOut,
     RecentEvent,
+    SourceHealthOut,
     StatusIn,
     UpcomingItem,
 )
+from jobpilot.web.sources import source_health
 
 router = APIRouter(prefix="/api")
-
-
-def get_conn(request: Request) -> Iterator[sqlite3.Connection]:
-    """One connection per request, usable off its creating thread.
-
-    FastAPI runs a sync generator dependency's setup code, the endpoint body, and the teardown
-    code as separate submissions to its threadpool, so the connection can be opened on one worker
-    thread and closed on another; ``check_same_thread=False`` allows that. Each request still gets
-    its own connection.
-    """
-    conn = connect(request.app.state.settings.db_path, check_same_thread=False)
-    try:
-        yield conn
-    finally:
-        conn.close()
-
-
-def _error(status_code: int, code: str, **extra: Any) -> HTTPException:
-    return HTTPException(status_code, {"code": code, **extra})
-
-
-Conn = Annotated[sqlite3.Connection, Depends(get_conn)]
 
 
 def _sql_list(values: Iterable[str]) -> str:
@@ -74,13 +64,25 @@ def _sql_list(values: Iterable[str]) -> str:
 _SILENT_TYPES_SQL = _sql_list(t.value for t in status.SILENT_EVENT_TYPES)
 _CLOSED_SQL = _sql_list(s.value for s in status.CLOSED_FOR_TODO)
 
-_APPLICATION_SQL = (
-    "SELECT a.*, c.name AS company,"
-    " (SELECT e.event_type FROM application_event e WHERE e.application_id = a.application_id"
-    f"  AND e.event_type NOT IN {_SILENT_TYPES_SQL}"
-    "  ORDER BY e.occurred_at DESC, e.event_id DESC LIMIT 1) AS last_event_type"
-    " FROM application a JOIN company c ON c.company_id = a.company_id"
-)
+
+@lru_cache(maxsize=8)
+def _application_sql(review_threshold: float) -> str:
+    """Application rows plus the latest event that actually counts.
+
+    An automatic event still awaiting a verdict is excluded here for the same reason the status
+    engine ignores it (services/status.is_pending): a guess must not present itself as the
+    application's current stage. The threshold is a float, so interpolating it is safe.
+    """
+    return (
+        "SELECT a.*, c.name AS company,"
+        " (SELECT e.event_type FROM application_event e WHERE e.application_id = a.application_id"
+        f"  AND e.event_type NOT IN {_SILENT_TYPES_SQL}"
+        f"  AND (e.user_confirmed = 1 OR e.confidence >= {review_threshold})"
+        "  ORDER BY e.occurred_at DESC, e.event_id DESC LIMIT 1) AS last_event_type,"
+        " (SELECT GROUP_CONCAT(DISTINCT e.source) FROM application_event e"
+        "  WHERE e.application_id = a.application_id) AS event_sources"
+        " FROM application a JOIN company c ON c.company_id = a.company_id"
+    )
 
 
 def _row(r: sqlite3.Row, now: datetime) -> dict[str, Any]:
@@ -91,7 +93,23 @@ def _row(r: sqlite3.Row, now: datetime) -> dict[str, Any]:
         "company": r["company"],
         "last_event_type": r["last_event_type"],
         "is_ghosted": status.is_ghosted(app, now),
+        "sources": _sources(r["event_sources"], app.origin),
     }
+
+
+def _sources(joined: str | None, origin: Origin) -> list[str]:
+    """Distinct event sources, in enum order. An application with no events yet reports how it
+    was created, so a freshly hand-entered row still shows a badge."""
+    seen = {s for s in (joined or "").split(",") if s}
+    if not seen:
+        return [EventSource.MANUAL.value if origin is Origin.MANUAL else EventSource.SYSTEM.value]
+    return [s.value for s in EventSource if s.value in seen]
+
+
+def _recent_event(r: sqlite3.Row, review_threshold: float) -> RecentEvent:
+    pending = not r["user_confirmed"] and float(r["confidence"]) < review_threshold
+    fields = {k: r[k] for k in r.keys() if k not in {"confidence", "user_confirmed"}}  # noqa: SIM118 - sqlite3.Row has no __contains__
+    return RecentEvent(**fields, needs_review=pending)
 
 
 def _campaign_or_404(conn: sqlite3.Connection, campaign_id: int) -> Campaign:
@@ -109,23 +127,22 @@ def _pack_tz(settings: Settings, region_pack: str | None) -> str:
     return settings.effective_tz(pack_tz)
 
 
-def _settings(request: Request) -> Settings:
-    return request.app.state.settings
-
-
 # ---------------------------------------------------------------------------- meta
 
 
 @router.get("/meta")
 def meta(request: Request, conn: Conn) -> MetaOut:
     active = CampaignRepo(conn).get_active()
+    settings = _settings(request)
     return MetaOut(
         statuses=[s.value for s in ApplicationStatus],
         event_types=[e.value for e in EventType],
+        categories=[c.value for c in EmailCategory],
         tracks=[t.value for t in Track],
         kinds=[k.value for k in CampaignKind],
         region_packs=list_region_packs(),
-        tz=_pack_tz(_settings(request), active.region_pack if active else None),
+        tz=_pack_tz(settings, active.region_pack if active else None),
+        review_threshold=settings.review_threshold,
     )
 
 
@@ -205,10 +222,11 @@ def delete_campaign(campaign_id: int, conn: Conn) -> CampaignDeleteOut:
 def list_applications(
     campaign_id: int,
     conn: Conn,
+    request: Request,
     status_filter: Annotated[str | None, Query(alias="status")] = None,
 ) -> list[ApplicationRow]:
     _campaign_or_404(conn, campaign_id)
-    sql = _APPLICATION_SQL + " WHERE a.campaign_id = ?"
+    sql = _application_sql(_settings(request).review_threshold) + " WHERE a.campaign_id = ?"
     params: list[Any] = [campaign_id]
     if status_filter:
         sql += " AND a.effective_status = ?"
@@ -249,7 +267,8 @@ def dashboard(campaign_id: int, conn: Conn, request: Request) -> DashboardOut:
     }
     upcoming: list[UpcomingItem] = []
     rows = conn.execute(
-        _APPLICATION_SQL + f" WHERE a.campaign_id = ? AND a.effective_status NOT IN {_CLOSED_SQL}"
+        _application_sql(_settings(request).review_threshold)
+        + f" WHERE a.campaign_id = ? AND a.effective_status NOT IN {_CLOSED_SQL}"
         " AND (a.deadline_at BETWEEN ? AND ? OR a.next_action_due BETWEEN ? AND ?)",
         (campaign_id, lookback_iso, horizon_iso, lookback_iso, horizon_iso),
     ).fetchall()
@@ -272,9 +291,11 @@ def dashboard(campaign_id: int, conn: Conn, request: Request) -> DashboardOut:
                     )
                 )
     upcoming.sort(key=lambda u: (not u.overdue, u.due))
+    threshold = _settings(request).review_threshold
     recent = conn.execute(
         "SELECT e.event_id, e.application_id, c.name AS company, e.event_type, e.occurred_at,"
-        " e.summary FROM application_event e JOIN application a ON a.application_id = e.application_id"
+        " e.summary, e.source, e.confidence, e.user_confirmed"
+        " FROM application_event e JOIN application a ON a.application_id = e.application_id"
         " JOIN company c ON c.company_id = a.company_id WHERE a.campaign_id = ?"
         " ORDER BY e.occurred_at DESC, e.event_id DESC LIMIT 20",
         (campaign_id,),
@@ -295,40 +316,67 @@ def dashboard(campaign_id: int, conn: Conn, request: Request) -> DashboardOut:
     return DashboardOut(
         counts_by_status=counts,
         upcoming=upcoming,
-        recent_events=[RecentEvent(**dict(r)) for r in recent],
+        recent_events=[_recent_event(r, threshold) for r in recent],
         deadlines_this_week=int(deadlines_this_week),
         interviews_next_7d=int(interviews_next_7d),
+        # Global on purpose: a message whose company could not be resolved belongs to no
+        # campaign, so filtering by cycle would hide exactly what needs a human.
+        needs_review=review_service.count_pending(conn),
+        sources=[SourceHealthOut(**s) for s in source_health(conn, _settings(request))],
     )
 
 
 # ---------------------------------------------------------------------------- applications
 
 
-def _detail(conn: sqlite3.Connection, application_id: int) -> ApplicationDetail:
-    r = conn.execute(_APPLICATION_SQL + " WHERE a.application_id = ?", (application_id,)).fetchone()
+def _detail(request: Request, conn: sqlite3.Connection, application_id: int) -> ApplicationDetail:
+    sql = _application_sql(_settings(request).review_threshold)
+    r = conn.execute(sql + " WHERE a.application_id = ?", (application_id,)).fetchone()
     if r is None:
         raise _error(404, "not_found")
-    events = [EventOut(**e.model_dump()) for e in EventRepo(conn).list_for(application_id)]
+    threshold = _settings(request).review_threshold
+    # The mail behind each automatic event, so the timeline can quote its subject and the
+    # review actions know which message to settle.
+    mail = {
+        int(row["event_id"]): (int(row["msg_id"]), row["subject_public"] or row["subject"])
+        for row in conn.execute(
+            "SELECT c.event_id, m.msg_id, m.subject_public, m.subject FROM email_classification c"
+            " JOIN email_message m ON m.msg_id = c.msg_id WHERE c.application_id = ?"
+            " AND c.event_id IS NOT NULL",
+            (application_id,),
+        )
+    }
+    events = []
+    for event in EventRepo(conn).list_for(application_id):
+        msg_id, subject = mail.get(event.event_id, (None, None))
+        events.append(
+            EventOut(
+                **event.model_dump(),
+                needs_review=status.is_pending(event, threshold),
+                msg_id=msg_id,
+                email_subject=subject,
+            )
+        )
     return ApplicationDetail(**_row(r, datetime.now(UTC)), events=events)
 
 
 @router.post("/applications", status_code=201)
-def create_application(body: ApplicationIn, conn: Conn) -> ApplicationDetail:
+def create_application(body: ApplicationIn, conn: Conn, request: Request) -> ApplicationDetail:
     _campaign_or_404(conn, body.campaign_id)
     app, created = manual.add_application(conn, **body.model_dump())
     if not created:
         raise _error(409, "application_exists", existing_application_id=app.application_id)
-    return _detail(conn, app.application_id)
+    return _detail(request, conn, app.application_id)
 
 
 @router.get("/applications/{application_id}")
-def get_application(application_id: int, conn: Conn) -> ApplicationDetail:
-    return _detail(conn, application_id)
+def get_application(application_id: int, conn: Conn, request: Request) -> ApplicationDetail:
+    return _detail(request, conn, application_id)
 
 
 @router.patch("/applications/{application_id}")
 def update_application(
-    application_id: int, body: ApplicationPatch, conn: Conn
+    application_id: int, body: ApplicationPatch, conn: Conn, request: Request
 ) -> ApplicationDetail:
     try:
         manual.update_application(conn, application_id=application_id, **body.model_dump())
@@ -338,16 +386,31 @@ def update_application(
         raise _error(409, "application_exists", existing_application_id=e.existing_id) from e
     except sqlite3.IntegrityError as e:
         raise _error(409, "application_exists") from e
-    return _detail(conn, application_id)
+    return _detail(request, conn, application_id)
+
+
+@router.patch("/companies/{company_id}")
+def rename_company(company_id: int, body: CompanyPatch, conn: Conn) -> CompanyOut:
+    """Rename one company everywhere it shows. Only the display name moves.
+
+    An automatic row is named after whatever the first mail called the employer, which is often
+    a legal form or a department away from the name the user thinks in. name_norm and the alias
+    table are untouched, so renaming cannot strand the mail that is already attached.
+    """
+    try:
+        company = CompanyRepo(conn).rename(company_id, body.name, actor="user", source="web")
+    except KeyError as e:
+        raise _error(404, "not_found") from e
+    return CompanyOut(company_id=company.company_id, name=company.name)
 
 
 @router.delete("/applications/{application_id}/next-action")
-def clear_next_action(application_id: int, conn: Conn) -> ApplicationDetail:
+def clear_next_action(application_id: int, conn: Conn, request: Request) -> ApplicationDetail:
     try:
         manual.clear_next_action(conn, application_id=application_id)
     except KeyError as e:
         raise _error(404, "not_found") from e
-    return _detail(conn, application_id)
+    return _detail(request, conn, application_id)
 
 
 @router.delete("/applications/{application_id}")
@@ -360,24 +423,28 @@ def delete_application(application_id: int, conn: Conn) -> DeleteOut:
 
 
 @router.post("/applications/{application_id}/status")
-def set_application_status(application_id: int, body: StatusIn, conn: Conn) -> ApplicationDetail:
+def set_application_status(
+    application_id: int, body: StatusIn, conn: Conn, request: Request
+) -> ApplicationDetail:
     if ApplicationRepo(conn).get(application_id) is None:
         raise _error(404, "not_found")
     try:
         manual.set_status(conn, application_id=application_id, **body.model_dump())
     except sqlite3.IntegrityError as e:  # excluded_reason without 'unsuitable'
         raise _error(422, "excluded_reason_requires_unsuitable") from e
-    return _detail(conn, application_id)
+    return _detail(request, conn, application_id)
 
 
 @router.post("/applications/{application_id}/events", status_code=201)
-def add_event(application_id: int, body: EventIn, conn: Conn) -> ApplicationDetail:
+def add_event(
+    application_id: int, body: EventIn, conn: Conn, request: Request
+) -> ApplicationDetail:
     if ApplicationRepo(conn).get(application_id) is None:
         raise _error(404, "not_found")
     _, inserted = manual.log_event(conn, application_id=application_id, **body.model_dump())
     if not inserted:
         raise _error(409, "event_exists")
-    return _detail(conn, application_id)
+    return _detail(request, conn, application_id)
 
 
 def _event_or_404(conn: sqlite3.Connection, application_id: int, event_id: int) -> None:
@@ -388,21 +455,23 @@ def _event_or_404(conn: sqlite3.Connection, application_id: int, event_id: int) 
 
 @router.patch("/applications/{application_id}/events/{event_id}")
 def update_event(
-    application_id: int, event_id: int, body: EventIn, conn: Conn
+    application_id: int, event_id: int, body: EventIn, conn: Conn, request: Request
 ) -> ApplicationDetail:
     _event_or_404(conn, application_id, event_id)
     try:
         manual.update_event(conn, event_id=event_id, **body.model_dump())
     except sqlite3.IntegrityError as e:
         raise _error(409, "event_exists") from e
-    return _detail(conn, application_id)
+    return _detail(request, conn, application_id)
 
 
 @router.delete("/applications/{application_id}/events/{event_id}")
-def delete_event(application_id: int, event_id: int, conn: Conn) -> ApplicationDetail:
+def delete_event(
+    application_id: int, event_id: int, conn: Conn, request: Request
+) -> ApplicationDetail:
     _event_or_404(conn, application_id, event_id)
     manual.delete_event(conn, event_id=event_id)
-    return _detail(conn, application_id)
+    return _detail(request, conn, application_id)
 
 
 __all__ = ["get_conn", "router"]

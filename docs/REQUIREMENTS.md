@@ -123,9 +123,12 @@ Mita JobPilot 是一个**本地优先、只读接入外部信息源、带 AI 对
 | 重要 | 公司与面试情报作为记忆类型：新卒名额、面试形式、笔试类型、联系人风格等「聊天里出现过的任何有用情报」。 |
 | 重要 | 导入历史聊天：用户与 ChatGPT / Claude 的既有对话导出作为记忆种子，走同一条抽取 + 确认流程。 |
 | 重要 | 情节记忆：会话摘要，长期滚动汇总。 |
+| 重要 | **经历库**（2026-09-19 提出，决策 D32）：结构化 profile 的核心。机构（公司 / 大学 / 实验室，与追踪域 `company` 表**独立**）→ 一段经历（岗位或身份、起止、是否在职）→ 具体做了什么（项目、成果、技术，每条一句话，带来源 / 时间 / 置信度）。更新走与记忆事实相同的路：聊天或导入抽取 → 记忆收件箱 → 确认后写入；手动编辑直接写。在职机构可选地指向一条 `company` 或域名，供「现雇主排除」推导。 |
+| 重要 | 经历库导出：把库内内容按机构 / 经历 / 成果整理成 Markdown 或纯文本一键下载，供用户贴给外部 AI 写简历。第 5 步随经历库一起做。 |
+| 后续 | 按目标岗位生成特化简历（挑选并改写相关经历，多版本）。依赖经历库与岗位匹配，第 5 步之后单独排期。 |
 | 后续 | 语义检索（本地多语言 embedding + sqlite-vec）、过期与遗忘策略、从结果推断的候选偏好。 |
 
-**设计说明（决策 D17）**：用户档案由两部分组成：传统结构化 profile（经历、学历、在职状态、现雇主、技能等）与 LLM 记忆事实层（偏好、性格、聊天中出现的情报）。二者如何分工、如何互相引用，在 Phase 3 开工前单独讨论定稿；ARCHITECTURE.md 5.2 目前的 `profile_facts` 是初稿。「现雇主排除」等规则从档案推导，不单独向用户提问。
+**设计说明（决策 D17）**：用户档案由两部分组成：传统结构化 profile（经历库、学历、在职状态、现雇主、技能等）与 LLM 记忆事实层（偏好、性格、聊天中出现的情报）。二者如何分工、如何互相引用，在第 5 步开工前单独讨论定稿；ARCHITECTURE.md 5.2 目前的 `profile_facts` 是初稿。「现雇主排除」等规则从档案推导，不单独向用户提问。
 
 ### 3.6 工作台 UI
 
@@ -368,7 +371,7 @@ Mita JobPilot 是一个**本地优先、只读接入外部信息源、带 AI 对
 | D21 | 阶段顺序按推荐执行，但阶段是检查点而非停顿，开发连续推进 | 用户希望一口气做完 | 无 |
 | D22 | UI 沿用 MITA Finance 设计系统（token、字体、纸感卡片、侧栏），信息架构与页面重做；对话为全页（设计 B 取消了 FAB 浮层）；UI 三语；设计由 Claude Design 按 `docs/design/claude-design-prompt.md` 与 `claude-design-prompt-batch2.md` 产出，落 `docs/design/v1/`，前端直接以此为依据（不再蒸馏 `DESIGN.md`） | 用户要求与 MITA Finance 风格一致；复用已验证的设计语言省下整套视觉探索 | 可换 token 但保持同一套语法 |
 | D4 附录 | Gmail 走 google-api-python-client + google-auth + google-auth-oauthlib + google-auth-httplib2 + httplib2（带约 8 个间接依赖），静态 discovery 零联网；`client_secret.json` 放 `<data_dir>/secrets/`，顶层键必须为 `installed`；`OAUTHLIB_RELAX_TOKEN_SCOPE` 只在 `auth google` 命令作用域内设置，随后用 `granted_scopes == ALLOWED_SCOPES` 自行断言；只读传输白名单主机为 `gmail.googleapis.com` 与 `oauth2.googleapis.com`（tokeninfo GET、令牌刷新 POST 为唯一 POST 例外） | 官方 SDK 便于测试（HttpMock）与后续 Calendar 复用；薄 httpx 客户端省依赖但要自维护 discovery | 若上游 google-auth-httplib2 移除，`ReadOnlyHttp` 只依赖 `__init__` / `request` 两接口，可在 40 行内改为自写包装 |
-| D23 | Phase 1 在 `pending_actions`（Phase 2）到位前，允许自动新建 `application` 行，条件：分类置信度 ≥ 0.7、公司唯一解析、来源为已核实规则或 LLM；行标 `origin='auto'` 并写审计。歧义或低置信一律进待复核、不建行 | 否则 Phase 1 退出标准「看板列出每一个流程」无法成立；Phase 2 起新建改走提议 / 确认 | Phase 2 收回 |
+| D23 | ~~Phase 1 在 `pending_actions`（Phase 2）到位前，允许自动新建 `application` 行，条件：分类置信度 ≥ 0.7、公司唯一解析、来源为已核实规则或 LLM；行标 `origin='auto'` 并写审计。歧义或低置信一律进待复核、不建行~~ 按原定「Phase 2 收回」被 D40 取代（2026-10-17） | — | — |
 | D24 | LLM 统一层用 pydantic-ai-slim（anthropic + openai 扩展），结构化输出优先 NativeOutput（模型支持 JSON schema 输出时），否则 ToolOutput；MCP 用官方 `mcp` 2.x（`mcp.server.mcpserver.MCPServer`，`ToolAnnotations` snake_case 字段）。新增守卫断言放新测试文件，不改 `tests/test_readonly_guard.py` | 调研核实的当前 API；守卫文件按 CLAUDE.md 需用户同意才改 | 用户可要求并入守卫文件 |
 | D25 | Gmail 回填默认跳过 Gmail 分类 `promotions,social`（`JOBPILOT_GMAIL_SKIP_CATEGORIES` 可改）；`jobpilot senders` 显示被跳过类别计数，供用户决定是否只跳过 `social` | 日本就活平台中继邮件常被归入 Promotions，需实测后再定 | 改配置即可 |
 | D26 | 开发顺序改为 **基础网页看板（手动录入）→ 信息获取（Gmail → LinkedIn 导出 → Calendar）→ 对话（只读问答 → 提议 / 确认）→ 岗位搜索 → 记忆 → 加固 → 发布与部署**；每步一个 git 分支（`step1-board` …）。取代 D3 与 D21 的原顺序，ROADMAP 已重写 | 用户 2026-09-18 决定：先有每天能打开、能手动记录的看板，再让数据自动流入 | 无 |
@@ -377,9 +380,22 @@ Mita JobPilot 是一个**本地优先、只读接入外部信息源、带 AI 对
 | D29 | 用户本人在网页 / CLI 上的写操作直接写库并写审计，前端确认卡片只是二次确认；`pending_actions` 提议表只服务 AI 路径，在第 3b 步引入 | 操作者是用户本人，不违反约束 2；第一步少一张表一层 API | 3b 时不迁移手动路径 |
 | D30 | 新增依赖：后端 fastapi、uvicorn[standard]，dev httpx（TestClient）；前端 React 19 / Vite 7 / Tailwind v4 / TanStack Query 5 / React Router 7 / lucide-react（与 MITA Finance 一致） | 第一步需要 Web 服务与前端；与姊妹项目同栈省学习成本 | 无 |
 | D31 | **不做语音**：删除按住说话、语音操作清单、转写方案；9.2 中浏览器 / 混说识别两问题作废 | 用户 2026-09-18 决定 | 用户可重新提出 |
+| D32 | 经历库（机构 → 经历 → 成果）作为结构化 profile 的核心，机构表与追踪域 `company` 独立，仅在职机构可选关联；先做库与 Markdown 导出（第 5 步），按岗位生成特化简历后续再排 | 过去的机构与正在应聘的公司生命周期不同，大学也不属于公司表；导出先满足「贴给外部 AI 写简历」 | schema 在 D17 讨论时定稿 |
 | D33 | 用户可在网页上**编辑**申请（公司 / 岗位 / Track / 岗位链接 / 备注 / 截止日期 / 下一步 / 门户链接，不允许换周期）和**编辑事件**（类型 / 时间 / 摘要，改后重算自动状态）、**硬删除**申请、事件、周期：删除写 `audit_log`（`before_json` 保留整行；级联删除的事件各有一行审计），周期删除先逐条删申请再删周期，并需两步确认（确认 + 输入 `DELETE`）；不做归档 / 软删除。添加申请可选初始状态，写为 `user_status`（用户断言，不伪造事件）。「下一步」可在看板一键标记完成（清空字段，写审计），记到更高阶段的事件时自动清空。改公司名只改大小写 / 全半角时同事务更新 `company.name`（审计 `company.rename`）。后端错误 `detail` 统一为 `{code, …}` 供前端三语化 | 用户 2026-09-20 验收时要求；归档会占住自然键且需新迁移；审计表已能追溯删除 | 需要时可加归档列 |
 | D34 | 前端字体**自托管**：`@fontsource/{noto-sans-jp,kalam,indie-flower,klee-one,fraunces,jetbrains-mono}` 打进构建产物，去掉对 `fonts.googleapis.com` 的运行时请求 | 用户 2026-09-20 决定；CLAUDE.md 要求新的数据外发路径先记录再实现，字体拉取本身就是一条外发路径，且离线不可用 | 可换回 CDN，但要在此表记录 |
 | D35 | 本地 Web API 加 `TrustedHostMiddleware`（只接受 loopback 与配置的 host），`create_app` 在绑定非 loopback 地址且 `JOBPILOT_AUTH_MODE=none` 时拒绝启动；认证模式与 Docker 部署留到第 7 步 | Fable 深查（2026-09-20）指出 DNS rebinding 可让任意网页读写本地 API；D27 已规定此前只在本机运行 | 第 7 步实现认证后放开 |
+| D40 | **自动流程不再新建申请**（取代 D23）：同步只把邮件挂到已经存在的申请上——先按 thread 粘连，再按「周期 + 公司 + track」唯一匹配；匹配不到就整条进待复核（`review_reason='no_application'`），由用户点一次才建行。任何类别都一样，`application_ack` 也不例外：「我们收到你的申请」是邮件的说法，不是用户投过的证据。非求职类（newsletter / system / other / reminder）照旧只归档不入队，其余一律不丢 | プレエントリー（只是在导航站登记收信）被归成 `application_ack` 后自动建了申请；用户要求「对得上已有申请才放进去，否则进待确认，但不许自己丢」 | 用户 2026-10-17 决定 |
+| D41 | 周期类型收敛为三类：`newgrad`（新卒 / 实习）、`midcareer`（社招）、`contract`（外包委托工作）。`intern` 并入 `newgrad`，`other` 取消；迁移 0002 把已有行 `intern→newgrad`、`other→contract`。`application.track` 不动，外包周期下的申请默认 track 记 `other` | 用户 2026-10-17 指定的三分法；实习与新卒同日历同雇主常在同一线程，分成两个周期只会把同一批邮件切开 | track 日后要独立赛道再议 |
+| D42 | **分诊是一个端口，不是一段代码**：`Triager` 协议 + `from_settings` 工厂，由组合根按 `JOBPILOT_TRIAGE` 注入；`classify_message` 收 `triage` 参数，默认 `None`（纯函数、零网络）。后端 `rules`（默认，行为与无分诊器时逐字一致）/ `anthropic` / `openai_compat`（本地或自建端点，Qwen / DeepSeek / LFM 走同一适配器） | 规则擅长身份（谁发的、哪个平台、哪条线程），不擅长语义（这封是面试邀请还是拒信）；两件事压在同一张短语表上，表永远追不上措辞 | 换后端只改一行配置；默认关闭 |
+| D43 | **外发内容白名单**：分诊只发脱敏后的 `subject_public` + `snippet_public` + 发件域名 + 语言，不发原始主题、收件人、正文、任何链接；一次 POST、标准库 `urllib.request`、不引新依赖、不重试；目标主机必须等于配置的模型主机，Gmail / 招聘站域名出现在目标 URL 即断言失败（`tests/test_llm_egress.py`） | CLAUDE.md 要求新的数据外发路径先记录再实现；链接带租户 id，且 URL 规则已确定性抽出，模型再读一遍不会更准 | 要发正文须改本条 |
+| D44 | **云端密钥用绊线留档**，不写成等人想起来的文档：配了 LLM 密钥又绑非 loopback 地址时 `create_app` 直接拒绝启动，报错里点名 `docs/handoff/cloud-secrets.md`（每用户一把 key、真正的密钥管理、按用户计额度） | DPAPI 绑机器、Fernet 密钥与密文同机，单用户本机成立的前提上云即失效 | 第 7 步实现认证与密钥管理后解除 |
+| D45 | **只问规则拿不下的**：规则判 `other` 或置信度低于 `review_threshold` 时才调分诊器，已确定的不花钱、不被推翻；分诊器只回答阶段并*提议*公司名，公司名进 `candidates_json`，永不建公司、不开申请（D39/D40 不变）；解析失败 / 超时 / 断网一律静默退回规则结论，分诊器永远不能让一次同步失败 | 置信命中更便宜、更快、可审计；模型只提议，错一次只值队列里的一行 | 阈值可配 |
+| D46 | **用户自己发出的邮件参与分类**：短语条目带 `direction`（默认 `inbound`），出站用独立的我方措辞表打分；身份取 `To` 的注册域名（命中平台 / 供应商发件规则则作废）与所在线程已挂的申请；对得上申请就记事件（摘要前缀 `↪`），对不上且命中我方求职措辞才进待复核，其余静默忽略 | 对方那封可能来自我们不认识的 ATS，而「下记の日程でお願いします」是用户自己发的、必定存在；作者邮箱 85 封发件中 45 封收件域名已知、23 封线程已挂申请 | 关掉只需移除 outbound 条目 |
+| D47 | **Google Calendar 是独立信息源**：独立授权（Gmail 只要 `gmail.readonly`，日历只要 `calendar.events.readonly`；已覆盖两个范围的旧授权可直接复用）、独立游标（`syncToken`）、独立开关与健康状态；只读主机钉死 `calendar.googleapis.com`。日历只产生 `application_event`（`source='gcal'`），匹配不到申请的日程停在 `calendar_event` 表里计数，由用户手动指派——**不新建公司、不新建申请**（D39/D40 对日历同样成立） | 面试时间的唯一可靠来源；用户 2026-10-19 要求两个信息源分开授权、分开同步 | 断开日历不影响 Gmail |
+| D48 | **分诊有一把自己的尺子**：`src/jobpilot/evals/` + `jobpilot eval sample/prelabel/label/split/run/score`。抽样分三段（`random` 代表真实分布、`stratified` 每类补足、`probe` 专捞被判成 `other` 的漏网），标签＝强模型按同一提示词预标 + 用户逐条确认（记下是否采纳提议）；判对口径分三层（严格类别 / 行为分组 / 动作召回与误报，误报率只在 `random` 段计算），另报队列经济学与置信度校准。**评测数据默认写 `JOBPILOT_DATA_DIR/eval/`，可用 `--eval-dir` 指到别处（一套实验一个目录），但永不进仓库**；重放用 `mode=ro` 连接，评测不能改动被测对象；`test` 段用 `test.lock` 冻结，调提示词只看 `dev`。预标沿用 D43 白名单（脱敏主题 + 脱敏摘要 + 域名 + 语言），请求在 `prelabel.propose` 里重建以保证即使调用方塞了正文也发不出去——**不新增任何外发路径**；`--variant body` 只允许 loopback 模型服务 | 用户 2026-10-20：「感觉精度很差」，而实测 510 条 LLM 判定 `needs_review` 全为 0、`llm_call_log` 零行，精度根本无从谈起；上开源模型与 post-training 之前必须先有基线 | 评测集永不参与训练；训练数据另抽且与评测集互斥 |
+| D49 | **结果枚举补「撤回」**：`Outcome` 加 `withdrawn`（迁移 0006），映射到 `EventType.WITHDRAWN` 与步骤状态 `cancelled`；撤回不是 `fail`（没人拒绝），更不是 `applied` | 实测「応募を取り下げました」被判成 `applied`，看板上显示成一条进行中的申请，方向正好反了；台账自 Phase 1 起就有 `withdrawn` 事件，缺的只是邮件层这一半 | 用户 2026-10-31 决定 |
+| D50 | **说明会 / 研讨会一律归 `other`**：不加类别、不给 `StepKind.intro` 配短语；会社説明会、ワークショップ、セミナー 都不算选考流程的一步，流程存在时也不挂上去 | 用户 2026-10-31 决定：「那是无关的流程」。枚举刚从 18 收敛到 6，不再为非流程邮件扩表 | — |
+| D51 | **我方回信按引用的标题归位**（补充 D46）：出站邮件的正文仍只用我方措辞表打分，**标题改用对方措辞表**打分，只用来判定属于哪条流程——不产生 `mail_state` / `outcome` / 事件，且一律进待复核 | 回信标题是「Re: 对方原标题」，用我方措辞打分恒为 0；实测一个真实邮箱里 95 封我方邮件有 91 封被判成「与求职无关」，其中包括面试邀约的回信 | 人工确认后才落账，回信永不改状态 |
 
 ---
 

@@ -147,15 +147,31 @@ def run_migrations(
                     f"{version:04d}_{name}.sql changed after being applied"
                 )
             continue
-        with transaction(conn):
-            # autocommit=True: executescript performs no implicit COMMIT, so the file runs inside
-            # our transaction. Migration files must not contain BEGIN/COMMIT statements.
-            conn.executescript(sql)
-            conn.execute(
-                "INSERT INTO schema_migrations(version, name, applied_at, checksum)"
-                " VALUES (?, ?, ?, ?)",
-                (version, name, utc_now_iso(), checksum),
-            )
+        # SQLite cannot alter a CHECK constraint, so a migration that changes one has to build
+        # the table again and rename it into place. Enforcement has to be off while that runs:
+        # dropping the old table performs an implicit DELETE that counts one deferred violation
+        # per child row, and bringing the parent straight back under the same name does not
+        # discount them again -- the commit fails even though the result is consistent. This is
+        # why the documented rebuild procedure turns foreign_keys off rather than deferring it.
+        # The pragma is a no-op inside a transaction, hence the dance around it.
+        conn.execute("PRAGMA foreign_keys=OFF")
+        try:
+            with transaction(conn):
+                # autocommit=True: executescript performs no implicit COMMIT, so the file runs
+                # inside our transaction. Migration files must not contain BEGIN/COMMIT.
+                conn.executescript(sql)
+                dangling = conn.execute("PRAGMA foreign_key_check").fetchone()
+                if dangling is not None:
+                    raise MigrationError(
+                        f"{version:04d}_{name}.sql leaves a dangling reference: {tuple(dangling)}"
+                    )
+                conn.execute(
+                    "INSERT INTO schema_migrations(version, name, applied_at, checksum)"
+                    " VALUES (?, ?, ?, ?)",
+                    (version, name, utc_now_iso(), checksum),
+                )
+        finally:
+            conn.execute("PRAGMA foreign_keys=ON")
         done.append(f"{version:04d}_{name}")
     return done
 

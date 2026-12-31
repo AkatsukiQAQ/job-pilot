@@ -54,7 +54,7 @@ def test_derive_ignores_events_without_status() -> None:
 @pytest.fixture
 def application(conn: sqlite3.Connection) -> int:
     campaign = CampaignRepo(conn).add(
-        CampaignCreate(name="demo", kind=CampaignKind.OTHER, region_pack="global_en")
+        CampaignCreate(name="demo", kind=CampaignKind.CONTRACT, region_pack="global_en")
     )
     company = CompanyRepo(conn).add(CompanyCreate(name="Acme", name_norm="acme"))
     app = ApplicationRepo(conn).add(
@@ -82,6 +82,25 @@ def test_recompute_writes_auto_fields(conn: sqlite3.Connection, application: int
     assert app.last_event_at == T0 + timedelta(days=5)  # the note does not count
     assert status.is_ghosted(app, T0 + timedelta(days=36))
     assert not status.is_ghosted(app, T0 + timedelta(days=20))
+
+
+def test_an_open_portal_to_do_is_not_silence(conn: sqlite3.Connection, application: int) -> None:
+    """The company did answer -- in a mailbox on its own site that we cannot read.
+
+    Calling that "ghosted" would tell the user the opposite of what to do. A follow-up to-do is
+    the reverse case and must keep counting as silence.
+    """
+    manual.log_event(
+        conn, application_id=application, event_type=EventType.INTERVIEW, occurred_at=T0
+    )
+    repo = ApplicationRepo(conn)
+    app = repo.update_auto(
+        application, AutoUpdate(next_action=status.NEXT_ACTION_PORTAL, next_action_due=T0)
+    )
+    assert not status.is_ghosted(app, T0 + timedelta(days=90))
+
+    followed_up = repo.update_auto(application, AutoUpdate(next_action="follow_up"))
+    assert status.is_ghosted(followed_up, T0 + timedelta(days=90))
 
 
 def test_user_status_wins_and_is_audited(conn: sqlite3.Connection, application: int) -> None:
@@ -209,7 +228,7 @@ def test_update_event_rederives(conn: sqlite3.Connection, application: int) -> N
 
 def test_add_application_dedupes_company_and_natural_key(conn: sqlite3.Connection) -> None:
     campaign = CampaignRepo(conn).add(
-        CampaignCreate(name="demo", kind=CampaignKind.OTHER, region_pack="global_en")
+        CampaignCreate(name="demo", kind=CampaignKind.CONTRACT, region_pack="global_en")
     )
     a, created = manual.add_application(
         conn, campaign_id=campaign.campaign_id, company_name="Acme", track=Track.OTHER, role="SWE"

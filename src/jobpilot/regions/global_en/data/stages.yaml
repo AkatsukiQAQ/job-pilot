@@ -1,8 +1,54 @@
-# Region-pack data, schema v1. Every item MUST carry:
-#   verified: true|false   -- true only when confirmed against the public source below
-#   source_url: <url>|null -- public documentation / official page; never a private mailbox
-# Unverified items are candidates: they may propose, never auto-apply.
-# stages.yaml item shape:
-#   {code, label: {en:..., ja:..., zh:...}, maps_to: <ApplicationStatus>, tracks: [intern|newgrad|midcareer|other], verified, source_url}
+# Region-pack data, schema v1. Every item MUST carry verified + source_url (see japan/data/stages.yaml).
+# Generic fallback taxonomy used when no market-specific pack applies. These are ordinary hiring
+# vocabulary rather than claims about a vendor or a market, so no public page asserts them:
+# every item is verified: false with a null source. Step 2a loads but does not consume stages.
 version: 1
-items: []
+items:
+  - code: applied
+    label: {en: Applied, ja: 応募済み, zh: 已申请}
+    maps_to: applied
+    tracks: [newgrad, midcareer, intern, other]
+    verified: false
+    source_url: null
+  - code: screening
+    label: {en: Resume screening, ja: 書類選考, zh: 简历筛选}
+    maps_to: applied
+    tracks: [newgrad, midcareer, intern, other]
+    verified: false
+    source_url: null
+  - code: assessment
+    label: {en: Assessment, ja: 適性検査・課題, zh: 测评或作业}
+    maps_to: assessment
+    tracks: [newgrad, midcareer, intern, other]
+    verified: false
+    source_url: null
+  - code: phone_screen
+    label: {en: Phone screen, ja: 一次面接, zh: 初面}
+    maps_to: interviewing
+    tracks: [newgrad, midcareer, intern, other]
+    verified: false
+    source_url: null
+  - code: onsite
+    label: {en: Onsite / final round, ja: 最終面接, zh: 终面}
+    maps_to: interviewing
+    tracks: [newgrad, midcareer, intern, other]
+    verified: false
+    source_url: null
+  - code: offer
+    label: {en: Offer, ja: オファー, zh: 录用}
+    maps_to: offer
+    tracks: [newgrad, midcareer, intern, other]
+    verified: false
+    source_url: null
+  - code: offer_accepted
+    label: {en: Offer accepted, ja: オファー承諾, zh: 接受录用}
+    maps_to: accepted
+    tracks: [newgrad, midcareer, intern, other]
+    verified: false
+    source_url: null
+  - code: joined
+    label: {en: Joined, ja: 入社, zh: 入职}
+    maps_to: joined
+    tracks: [newgrad, midcareer, intern, other]
+    verified: false
+    source_url: null

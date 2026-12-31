@@ -16,6 +16,9 @@ import {
 } from 'lucide-react';
 import { useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
+// 256px copy of assets/jobpilot_icon.png, which stays the source of the artwork.
+import brandMark from '@/assets/jobpilot_icon.png';
+import { useReviewCount } from '@/hooks/useReview';
 import type { Key } from '@/i18n';
 import { useT } from '@/lib/i18n';
 
@@ -41,7 +44,7 @@ const GROUPS: { label: Key; items: Item[] }[] = [
     label: 'nav.group.inbox',
     items: [
       { to: '/memory', label: 'nav.memory', icon: Brain, soon: true },
-      { to: '/review', label: 'nav.review', icon: Inbox, soon: true },
+      { to: '/review', label: 'nav.review', icon: Inbox },
       { to: '/research', label: 'nav.research', icon: FlaskConical, soon: true },
     ],
   },
@@ -68,6 +71,8 @@ export function SideNav() {
   const location = useLocation();
   const tab = new URLSearchParams(location.search).get('tab');
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem(KEY) === '1');
+  // Global, not per cycle: a message whose company could not be resolved belongs to no cycle.
+  const reviewCount = useReviewCount().data?.count ?? 0;
   const toggle = () => {
     localStorage.setItem(KEY, collapsed ? '0' : '1');
     setCollapsed(!collapsed);
@@ -83,25 +88,21 @@ export function SideNav() {
       ].join(' ')}
     >
       <div className="hidden items-center gap-3 px-1 md:mb-6 md:flex">
-        <div className="flex h-12 w-12 flex-shrink-0 items-center justify-center">
-          <svg
-            width="40"
-            height="40"
-            viewBox="0 0 40 40"
-            fill="none"
-            stroke="var(--color-ink-900)"
-            strokeWidth="1.6"
-            strokeLinecap="round"
-            strokeLinejoin="round"
+        {/* The mark is a full-length illustration, which is unreadable at 48px, so the box shows
+            the head: the image is drawn oversized and shifted, and only the face stays inside.
+            Numbers come from the artwork's own proportions (the head sits in the top 48% of the
+            canvas, centred a little right of middle); re-measure them if the drawing changes. */}
+        <div className="h-12 w-12 flex-shrink-0 overflow-hidden rounded-xl bg-cream-200/50">
+          <img
+            src={brandMark}
+            alt=""
             aria-hidden="true"
-          >
-            <path d="M20 3.5C29 3 36.5 10 36.5 19.5S29.5 36.5 20 36.5 3.5 29.5 3.5 20 11 4 20 3.5" />
-            <path d="M12 27 14.5 13l5.5 9 5.5-9L28 27" stroke="var(--color-accent-amber)" strokeWidth="2.2" />
-          </svg>
+            className="h-[112px] w-[112px] max-w-none -translate-x-[27px] -translate-y-[2px]"
+          />
         </div>
         {collapsed ? null : (
           <div className="mt-1 min-w-0">
-            <div className="hand text-xl leading-[1.05] text-ink-900">Mita JobPilot</div>
+            <div className="hand text-xl leading-[1.05] text-ink-900">MITA JobPilot</div>
             <div className="-mt-0.5 text-[10px] font-semibold uppercase leading-tight tracking-[0.12em] text-ink-500">
               {t('brand.tagline')}
             </div>
@@ -144,11 +145,12 @@ export function SideNav() {
               ) : (
                 (() => {
                   const active = isActive(item, location.pathname, tab);
+                  const count = item.to === '/review' ? reviewCount : 0;
                   return (
                     <Link
                       key={item.to}
                       to={item.to}
-                      title={label}
+                      title={count ? `${label} · ${count}` : label}
                       aria-current={active ? 'page' : undefined}
                       className={[
                         itemBase,
@@ -156,7 +158,22 @@ export function SideNav() {
                       ].join(' ')}
                     >
                       <Icon size={18} />
-                      {collapsed ? <span className="sr-only">{label}</span> : <span>{label}</span>}
+                      {collapsed ? (
+                        <span className="sr-only">
+                          {label}
+                          {count ? ` · ${count}` : ''}
+                        </span>
+                      ) : (
+                        <>
+                          <span>{label}</span>
+                          {/* Hidden at zero: an empty queue should not look like a to-do. */}
+                          {count ? (
+                            <span className="ml-auto rounded-full bg-cream-200 px-1.5 font-mono text-[10px] text-ink-500">
+                              {count}
+                            </span>
+                          ) : null}
+                        </>
+                      )}
                     </Link>
                   );
                 })()

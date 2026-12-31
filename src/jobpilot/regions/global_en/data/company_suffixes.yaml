@@ -1,6 +1,29 @@
-# Region-pack data, schema v1. Every item MUST carry verified + source_url (see stages.yaml).
+# Region-pack data, schema v1. Every item MUST carry verified + source_url (see japan/data/stages.yaml).
 # company_suffixes.yaml item shape: {token, position: prefix|suffix|any, lang, verified, source_url}
 # Legal-form tokens stripped when normalising company names (matched after NFKC + casefold).
-# Filled in Phase 1 slice 3.
+# Ordinary legal-form abbreviations rather than vendor claims, so every item is verified: false
+# with a null source. Trailing punctuation is stripped before matching, so write the bare token.
 version: 1
-items: []
+items:
+  - {token: inc, position: suffix, lang: en, verified: false, source_url: null}
+  - {token: incorporated, position: suffix, lang: en, verified: false, source_url: null}
+  - {token: ltd, position: suffix, lang: en, verified: false, source_url: null}
+  - {token: limited, position: suffix, lang: en, verified: false, source_url: null}
+  - {token: llc, position: suffix, lang: en, verified: false, source_url: null}
+  - {token: llp, position: suffix, lang: en, verified: false, source_url: null}
+  - {token: plc, position: suffix, lang: en, verified: false, source_url: null}
+  - {token: corp, position: suffix, lang: en, verified: false, source_url: null}
+  - {token: corporation, position: suffix, lang: en, verified: false, source_url: null}
+  - {token: company, position: suffix, lang: en, verified: false, source_url: null}
+  - {token: co, position: suffix, lang: en, verified: false, source_url: null}
+  - {token: holdings, position: suffix, lang: en, verified: false, source_url: null}
+  - {token: group, position: suffix, lang: en, verified: false, source_url: null}
+  - {token: gmbh, position: suffix, lang: de, verified: false, source_url: null}
+  - {token: ag, position: suffix, lang: de, verified: false, source_url: null}
+  - {token: bv, position: suffix, lang: nl, verified: false, source_url: null}
+  - {token: nv, position: suffix, lang: nl, verified: false, source_url: null}
+  - {token: sa, position: suffix, lang: fr, verified: false, source_url: null}
+  - {token: pte, position: suffix, lang: en, verified: false, source_url: null}
+  - {token: pty, position: suffix, lang: en, verified: false, source_url: null}
+  - {token: kk, position: suffix, lang: en, verified: false, source_url: null}
+  - {token: gk, position: suffix, lang: en, verified: false, source_url: null}

@@ -130,6 +130,36 @@ export function useDeleteApplication(id: number) {
   });
 }
 
+/** Delete by id passed at call time, for the pipeline's bulk bar. One request per row. */
+export function useDeleteApplications() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: number) => fetchJson<DeleteOut>(`/api/applications/${id}`, { method: 'DELETE' }),
+    onSuccess: (_data, id) => {
+      qc.removeQueries({ queryKey: ['applications', id] });
+      void qc.invalidateQueries({ queryKey: ['campaigns'] });
+    },
+  });
+}
+
+/** Rename a company. Every application of that company shows the new name, so the whole board
+ *  and the review queue are invalidated rather than one row. */
+export function useRenameCompany() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ companyId, name }: { companyId: number; name: string }) =>
+      fetchJson<{ company_id: number; name: string }>(`/api/companies/${companyId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ name }),
+      }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['campaigns'] });
+      void qc.invalidateQueries({ queryKey: ['applications'] });
+      void qc.invalidateQueries({ queryKey: ['review'] });
+    },
+  });
+}
+
 export function useAddEvent(id: number) {
   // event_type stays `string` until pages type their state as EventType; the server validates the enum.
   return useApplicationMutation((body: { event_type: string; occurred_at: string; summary?: string | null }) =>

@@ -1,10 +1,10 @@
 import { useState, type FormEvent } from 'react';
 import { useSearchParams } from 'react-router-dom';
+import { SourcesPanel } from '@/components/SourcesPanel';
 import { Alert } from '@/components/ui/Alert';
 import { Button } from '@/components/ui/Button';
-import { Pill, SourceBadge } from '@/components/ui/Chips';
+import { Pill } from '@/components/ui/Chips';
 import { ConfirmCard } from '@/components/ui/ConfirmCard';
-import { EmptyState } from '@/components/ui/EmptyState';
 import { Field, inputClass } from '@/components/ui/Field';
 import { PageHeader } from '@/components/ui/PageHeader';
 import { PaperCard } from '@/components/ui/PaperCard';
@@ -150,20 +150,7 @@ export function SettingsPage() {
       />
 
       {tab === 'sources' ? (
-        <EmptyState
-          title={t('settings.sources.title')}
-          hint={t('settings.sources.body')}
-          action={
-            <div className="flex items-center gap-2">
-              <div className="flex gap-2 opacity-70">
-                <SourceBadge source="gmail" />
-                <SourceBadge source="gcal" />
-                <SourceBadge source="linkedin_export" />
-              </div>
-              <span className="pending inline-block px-2 py-0.5 text-[11px] font-medium">{t('common.coming_soon')}</span>
-            </div>
-          }
-        />
+        <SourcesPanel tz={meta.data?.tz ?? 'UTC'} />
       ) : (
         <>
       <PaperCard>

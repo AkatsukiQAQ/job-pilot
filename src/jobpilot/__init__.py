@@ -1,4 +1,4 @@
-"""Mita JobPilot: local-first, read-only-integrated job-hunting workbench."""
+"""MITA JobPilot: local-first, read-only-integrated job-hunting workbench."""
 
 from importlib.metadata import PackageNotFoundError, version
 

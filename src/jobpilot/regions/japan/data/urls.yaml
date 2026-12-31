@@ -1,6 +1,136 @@
 # Region-pack data, schema v1. Every item MUST carry verified + source_url (see stages.yaml).
 # Platform/vendor-level host patterns ONLY (no company tenants).
-# urls.yaml item shape: {rule_id, host_pattern: <regex>, platform, verified, source_url}
-# Filled in Phase 1.
+# urls.yaml item shape: {rule_id, host_pattern: <regex>, path_pattern: <regex>|null, platform, category, gate, verified, source_url}
+# Tenant slugs come from a named (?P<company>...) group. Paths stay cohort-agnostic: the
+# graduation year is matched as 20\d\d and discarded, never captured.
 version: 1
-items: []
+items:
+  # ---------------------------------------------------------------- new-grad portal (mypage) vendors
+  - rule_id: iweb_mypage_url
+    host_pattern: '^mypage\.\d{4}\.i-webs\.jp$'
+    path_pattern: '^/(?P<company>[a-z0-9-]+?)20\d\d/'
+    platform: iweb
+    category: portal
+    gate: true
+    verified: true
+    source_url: https://i-web-ats.humanage.co.jp/
+
+  - rule_id: iweb_jpn_url
+    host_pattern: '^([a-z0-9-]+\.)?i-web\.jpn\.com$'
+    path_pattern: '^/(?P<company>[a-z0-9-]+?)20\d\d/'
+    platform: iweb
+    category: portal
+    gate: true
+    verified: true
+    source_url: https://i-web-ats.humanage.co.jp/about/
+
+  - rule_id: sonar_mypage_url
+    host_pattern: '^(?P<company>[a-z0-9-]+)\.snar\.jp$'
+    path_pattern: null
+    platform: sonar
+    category: null
+    gate: true
+    verified: true
+    source_url: https://student.dena.com/contact/
+
+  - rule_id: axol_url
+    host_pattern: '^job\.axol\.jp$'
+    path_pattern: null
+    platform: axol
+    category: portal
+    gate: true
+    verified: false  # named in REQUIREMENTS 5.4; no vendor page captured in the research
+    source_url: null
+
+  - rule_id: e2r_url
+    host_pattern: '^([a-z0-9-]+\.)?e2r\.jp$'
+    path_pattern: null
+    platform: e2r
+    category: portal
+    gate: true
+    verified: false  # vendor unknown; the site shows only a company copyright line
+    source_url: null
+
+  # ---------------------------------------------------------------- ATS job pages (tenant in the path)
+  - rule_id: hrmos_pages_url
+    host_pattern: '^hrmos\.co$'
+    path_pattern: '^/pages/(?P<company>[^/]+)/jobs/\d+'
+    platform: hrmos
+    category: null
+    gate: true
+    verified: true
+    source_url: https://hrmos.co/pages/referral-kashiwabara
+
+  - rule_id: herp_careers_url
+    host_pattern: '^herp\.careers$'
+    path_pattern: '^/v1/(?P<company>[^/]+)/'
+    platform: herp
+    category: null
+    gate: true
+    verified: true
+    source_url: https://guide.herp.cloud/faq/184ab645335243f5903d2bcb3b46ece3
+
+  - rule_id: talentio_open_url
+    host_pattern: '^open\.talentio\.com$'
+    path_pattern: '^/r/1/c/(?P<company>[^/]+)/'
+    platform: talentio
+    category: null
+    gate: true
+    verified: true
+    source_url: https://internshipguide.jp/interns/internDetail/20002
+
+  - rule_id: jobcan_ats_url
+    host_pattern: '^([a-z0-9-]+\.)?ats\.jobcan\.ne\.jp$'
+    path_pattern: null
+    platform: jobcan
+    category: null
+    gate: true
+    verified: true
+    source_url: https://jobcan-ats.zendesk.com/hc/ja/articles/225122848
+
+  # ---------------------------------------------------------------- aptitude / coding test vendors
+  - rule_id: spi_url
+    host_pattern: '^([a-z0-9-]+\.)?arorua\.net$'
+    path_pattern: null
+    platform: spi
+    category: task
+    gate: true
+    verified: true
+    source_url: https://www.spi.recruit.co.jp/testcenter/faq.html
+
+  - rule_id: shl_exams_url
+    host_pattern: '^[a-z0-9-]+\.e-exams\d?\.jp$'
+    path_pattern: null
+    platform: shl
+    category: task
+    gate: true
+    verified: true
+    source_url: https://job.career-tasu.jp/guide/step/136/
+
+  - rule_id: tgweb_url
+    host_pattern: '^([a-z0-9-]+\.)?(c-personal\.com|e-gitest\.com|e-assessment\.jp)$'
+    path_pattern: null
+    platform: tgweb
+    category: task
+    gate: true
+    verified: true
+    source_url: https://job.career-tasu.jp/guide/step/136/
+
+  - rule_id: paiza_url
+    host_pattern: '^([a-z0-9-]+\.)?paiza\.jp$'
+    path_pattern: null
+    platform: paiza
+    category: task
+    gate: true
+    verified: false
+    source_url: null
+
+  # ---------------------------------------------------------------- schedulers
+  - rule_id: jp_scheduler_url
+    host_pattern: '^([a-z0-9-]+\.)?(timerex\.net|spirinc\.com|chouseisan\.com|eeasy\.jp)$'
+    path_pattern: null
+    platform: jp_scheduler
+    category: interview
+    gate: true
+    verified: false  # listed only in a compound research bullet; confirm from real headers
+    source_url: null

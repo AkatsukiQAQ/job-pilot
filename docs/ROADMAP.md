@@ -18,7 +18,7 @@
 | 1 | 基础网页看板 | FastAPI 看板 API + 手动录入 + React 四页（看板 / Pipeline / 申请详情 / 周期设置） | 完成（2026-09-21 验收通过；`step1-board` + `feat/ui-reconstruction`） |
 | 2a | Gmail 接入 | 规则与短语、同步与分类管线、`sync / senders / watch`、信息源页、待复核页 | |
 | 2b | LinkedIn 导出导入 | `import linkedin <zip>`、Easy Apply 合并 | |
-| 2c | Calendar 面试 | `interview_event`、gcal 只读同步、面试页 | |
+| 2c | Calendar 面试 | gcal 只读同步与匹配（已随 2a 做掉，见下）、面试页、看板「后续面试」 | 接入部分完成（2026-10-19，`step2b-calendar`） |
 | 3a | 只读对话 | MCP 只读工具 + 应用内对话页只读问答 | |
 | 3b | 提议 / 确认 | `pending_actions`、确认卡片、语言操作、待复核裁决 | |
 | 4 | 岗位搜索 v1 | 只读岗位源、目击与核验、去重、排序、研究请求、评估粘贴岗位、比较 | |
@@ -84,7 +84,15 @@
 
 ### 2c · Calendar 面试
 
-迁移 0003：`interview_event`。`connectors/gcal/sync.py`（syncToken 增量，410 重拉，只读守卫扩展到 Calendar）；Calendly 与日历邀请邮件产出事件；面试页（月份概览 + Agenda，确认 vs 待排期，无链接显示待确认）；看板「后续面试」区接真实数据。退出：过去 90 天每个面试邀请成为 `interview_event` 并链接到正确申请；`meeting_url` 缺失时 UI 显示待确认。
+**提前到 2a 之后做了接入部分**（用户 2026-10-19 要求「gmail 和 google calendar 拆开，日历也能单独同步、补面试时间」），分支 `step2b-calendar`：迁移 0003 建的是 `calendar_account` + `calendar_event`（不是 `interview_event`——面试时间直接进 `application_event`，时间线只有一条，决策 D47）；`connectors/gcal/sync.py`（syncToken 增量，410 退回时间窗，主机钉死 `calendar.googleapis.com`）；日历独立授权、独立开关，信息源页两张卡片，未匹配日程手动指派。
+
+**本步剩下的**：Calendly 与日历邀请邮件产出事件；面试页（月份概览 + Agenda，确认 vs 待排期，无链接显示待确认）；看板「后续面试」区接真实数据。退出：过去 90 天每个面试邀请链接到正确申请；`meeting_url` 缺失时 UI 显示待确认。
+
+### 2d · 分诊评测台
+
+**提前到第 6 步之前做**（用户 2026-10-20：「感觉精度很差」；实测 510 条 LLM 判定进待复核的是 0 条，`llm_call_log` 零行，没有任何可测口径），分支 `step2d-eval`，决策 D48：`src/jobpilot/evals/` 六个命令 `sample / prelabel / label / split / run / score`，抽样分 `random` / `stratified` / `probe` 三段，标签由强模型预标后用户逐条确认，判对分三层（严格类别、行为分组、动作召回与误报），另报队列经济学与置信度校准。数据只落 `JOBPILOT_DATA_DIR/eval/`，重放走只读连接，`test` 段冻结。
+
+退出：`eval run` 对 `rules` 与配置中的 LLM 后端各跑一遍，`eval score --vs` 给出两者的对比表——这张表是此后每次改提示词、换模型、调阈值的基线；评测集不参与训练。
 
 ---
 
@@ -111,9 +119,11 @@
 
 ## 第 5 步 · 记忆 v1
 
-用户档案设计讨论（D17）先定稿。迁移 0006：`profile_facts / company_intel / profile_snapshot / extraction_runs / memory_fts`；`memory/{facts,render}.py`；取代逻辑与过期默认值；MCP 工具 `get_profile / search_memory / propose_memory_fact`；引导问卷（按 `campaign.kind`）、LinkedIn Job Seeker Preferences、ChatGPT / Claude 对话导出（`jobpilot import chat`）→ 同一抽取管线 → 记忆收件箱页；每轮对话后 `MemoryExtraction` 提议（D15 例外可自动生效）；会话摘要。
+用户档案设计讨论（D17）先定稿。迁移 0006：`profile_facts / company_intel / profile_snapshot / extraction_runs / memory_fts` 与**经历库**三张表（机构 → 经历 → 成果，D32，机构表独立于 `company`）；`memory/{facts,render}.py`；取代逻辑与过期默认值；MCP 工具 `get_profile / search_memory / propose_memory_fact`；引导问卷（按 `campaign.kind`）、LinkedIn Job Seeker Preferences、ChatGPT / Claude 对话导出（`jobpilot import chat`）→ 同一抽取管线 → 记忆收件箱页（经历类候选事实确认后写入经历库）；每轮对话后 `MemoryExtraction` 提议（D15 例外可自动生效）；会话摘要。网页：记忆收件箱页、经历库页（按机构分组编辑）、「导出经历库」按钮（Markdown 下载，供贴给外部 AI 写简历）。
 
-退出：说「希望年収は 600 万以上、東京勤務、リモート可が理想」产生三条候选事实；确认后 `get_profile()` 返回；再说不同年薪后旧事实被取代且 `valid_to` 有值。
+退出：说「希望年収は 600 万以上、東京勤務、リモート可が理想」产生三条候选事实；确认后 `get_profile()` 返回；再说不同年薪后旧事实被取代且 `valid_to` 有值。聊天里说「我在 Acme 实习时做过 X」→ 收件箱候选 → 确认后出现在经历库对应机构下 → 导出的 Markdown 含这一条。
+
+后续（第 5 步之后单独排期）：按目标岗位生成特化简历（挑选并改写相关经历，多版本）。
 
 ## 第 6 步 · 学习循环与加固
 

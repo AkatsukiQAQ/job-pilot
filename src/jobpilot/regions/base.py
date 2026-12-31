@@ -13,7 +13,7 @@ from importlib.resources import files
 from typing import Any, ClassVar, Literal, Protocol, runtime_checkable
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from jobpilot.domain import ApplicationStatus, Campaign, CampaignKind, Lang, Track
 
@@ -21,6 +21,10 @@ SCHEMA_VERSION = 1
 
 
 class Sourced(BaseModel):
+    # extra='forbid' so a typo in a data file (repo YAML or the user's local user_senders.yaml)
+    # fails loudly instead of being silently dropped.
+    model_config = ConfigDict(extra="forbid")
+
     verified: bool = False
     source_url: str | None = None
 
@@ -55,6 +59,7 @@ class SenderRule(Sourced):
     relay: bool = False  # multi-company relay: never derive the company from the sender domain
     company_from: CompanyFrom = "none"
     company_group: str | None = None  # named regex group when company_from == 'group'
+    company: str | None = None  # literal company name; only user_senders.yaml binds a tenant
     header: HeaderName = "any"
     llm_allowed: bool = True  # False when the platform's terms forbid feeding content to AI
     weight: float = 1.0
@@ -65,11 +70,19 @@ class UrlRule(Sourced):
     host_pattern: str  # regex on the URL host
     path_pattern: str | None = None  # regex on the path; named group 'company' yields a slug
     platform: str
-    category: str | None = None  # e.g. 'assessment_invite' for test vendors
+    category: str | None = None  # e.g. 'task' for test vendors
     gate: bool = True
 
 
-PhraseScope = Literal["subject", "body", "any"]
+# Where a phrase is allowed to match. "title" is a calendar entry's own one-line summary: it
+# is written like a subject but much shorter, so a word too generic for a subject line ("final
+# interview" in a newsletter) is unambiguous there. Entries scoped "any" match everywhere.
+PhraseScope = Literal["subject", "body", "title", "any"]
+# Whose writing a phrase is meant to read. Almost every entry describes what a company says, so
+# that is the default; an entry marked 'outbound' describes what the user themselves writes.
+# Scoring one direction's text with the other's phrases would have the company's "please submit
+# the assignment" and the user's "I have submitted it" fire each other's rules.
+PhraseDirection = Literal["inbound", "outbound", "any"]
 
 
 class PhraseEntry(Sourced):
@@ -79,8 +92,15 @@ class PhraseEntry(Sourced):
     regex: bool = False  # phrase is a regex (applied after NFKC)
     core: bool = False  # rejection needs at least one core hit
     scope: PhraseScope = "any"
+    direction: PhraseDirection = "inbound"
     event_type: str | None = None  # overrides CATEGORY_DEFAULT_EVENT
     track_hint: str | None = None  # 'intern' when the phrase implies an internship process
+    # The three things the six categories deliberately do not encode. A phrase that names one
+    # says so here: the Japanese for a casual chat is step_kind=casual, a request to arrange a date
+    # is mail_state=scheduling, the stock regret formula is outcome=fail.
+    step_kind: str | None = None
+    mail_state: str | None = None
+    outcome: str | None = None
 
 
 class CompanySuffix(Sourced):
@@ -200,6 +220,7 @@ __all__ = [
     "HeaderName",
     "Lang",
     "Milestone",
+    "PhraseDirection",
     "PhraseEntry",
     "PhraseScope",
     "Question",

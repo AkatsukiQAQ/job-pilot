@@ -100,10 +100,10 @@ def test_board_flow(client: TestClient) -> None:
 
 def test_activate_switches_the_active_campaign(client: TestClient) -> None:
     a = client.post(
-        "/api/campaigns", json={"name": "a", "kind": "other", "region_pack": "global_en"}
+        "/api/campaigns", json={"name": "a", "kind": "contract", "region_pack": "global_en"}
     ).json()
     b = client.post(
-        "/api/campaigns", json={"name": "b", "kind": "other", "region_pack": "global_en"}
+        "/api/campaigns", json={"name": "b", "kind": "contract", "region_pack": "global_en"}
     ).json()
     assert client.post(f"/api/campaigns/{a['campaign_id']}/activate").json()["is_active"] is True
     flags = {c["campaign_id"]: c["is_active"] for c in client.get("/api/campaigns").json()}
@@ -114,9 +114,11 @@ def test_activate_switches_the_active_campaign(client: TestClient) -> None:
 
 def test_update_campaign(client: TestClient) -> None:
     a = client.post(
-        "/api/campaigns", json={"name": "a", "kind": "other", "region_pack": "global_en"}
+        "/api/campaigns", json={"name": "a", "kind": "contract", "region_pack": "global_en"}
     ).json()
-    client.post("/api/campaigns", json={"name": "b", "kind": "other", "region_pack": "global_en"})
+    client.post(
+        "/api/campaigns", json={"name": "b", "kind": "contract", "region_pack": "global_en"}
+    )
     r = client.patch(
         f"/api/campaigns/{a['campaign_id']}",
         json={"name": "a2", "kind": "midcareer", "region_pack": "japan", "starts_on": "2031-01-01"},
@@ -131,14 +133,14 @@ def test_update_campaign(client: TestClient) -> None:
     assert r.json()["is_active"] is False
     dup = client.patch(
         f"/api/campaigns/{a['campaign_id']}",
-        json={"name": "b", "kind": "other", "region_pack": "global_en"},
+        json={"name": "b", "kind": "contract", "region_pack": "global_en"},
     )
     assert dup.status_code == 409
     bad = client.patch(
         f"/api/campaigns/{a['campaign_id']}",
         json={
             "name": "a2",
-            "kind": "other",
+            "kind": "contract",
             "region_pack": "global_en",
             "starts_on": "2031-02-01",
             "ends_on": "2031-01-01",
@@ -147,7 +149,7 @@ def test_update_campaign(client: TestClient) -> None:
     assert bad.status_code == 422
     assert (
         client.patch(
-            "/api/campaigns/999", json={"name": "x", "kind": "other", "region_pack": "global_en"}
+            "/api/campaigns/999", json={"name": "x", "kind": "contract", "region_pack": "global_en"}
         ).status_code
         == 404
     )
@@ -155,10 +157,10 @@ def test_update_campaign(client: TestClient) -> None:
 
 def test_creating_second_campaign_leaves_one_active(client: TestClient) -> None:
     a = client.post(
-        "/api/campaigns", json={"name": "one", "kind": "other", "region_pack": "global_en"}
+        "/api/campaigns", json={"name": "one", "kind": "contract", "region_pack": "global_en"}
     ).json()
     b = client.post(
-        "/api/campaigns", json={"name": "two", "kind": "other", "region_pack": "global_en"}
+        "/api/campaigns", json={"name": "two", "kind": "contract", "region_pack": "global_en"}
     ).json()
     campaigns = client.get("/api/campaigns").json()
     assert sum(1 for c in campaigns if c["is_active"]) == 1
@@ -168,7 +170,8 @@ def test_creating_second_campaign_leaves_one_active(client: TestClient) -> None:
 
 def test_patch_application(client: TestClient) -> None:
     campaign_id = client.post(
-        "/api/campaigns", json={"name": "patch-camp", "kind": "other", "region_pack": "global_en"}
+        "/api/campaigns",
+        json={"name": "patch-camp", "kind": "contract", "region_pack": "global_en"},
     ).json()["campaign_id"]
     a = client.post(
         "/api/applications",
@@ -210,9 +213,36 @@ def test_patch_application(client: TestClient) -> None:
     assert missing.json()["detail"]["code"] == "not_found"
 
 
+def test_rename_company_moves_every_application_of_that_company(client: TestClient) -> None:
+    """An automatic row is named after whatever the first mail called the employer."""
+    campaign_id = client.post(
+        "/api/campaigns",
+        json={"name": "rename-camp", "kind": "contract", "region_pack": "global_en"},
+    ).json()["campaign_id"]
+    first = client.post(
+        "/api/applications",
+        json={"campaign_id": campaign_id, "company_name": "Acme Inc.", "track": "other"},
+    ).json()
+    second = client.post(
+        "/api/applications",
+        json={"campaign_id": campaign_id, "company_name": "Acme Inc.", "track": "intern"},
+    ).json()
+    assert first["company_id"] == second["company_id"]
+
+    r = client.patch(f"/api/companies/{first['company_id']}", json={"name": "Acme"})
+    assert r.status_code == 200
+    assert r.json()["name"] == "Acme"
+    rows = client.get(f"/api/campaigns/{campaign_id}/applications").json()
+    assert {row["company"] for row in rows} == {"Acme"}
+
+    assert client.patch("/api/companies/999", json={"name": "X"}).status_code == 404
+    blank = client.patch(f"/api/companies/{first['company_id']}", json={"name": "  "})
+    assert blank.status_code == 422
+
+
 def test_delete_application(client: TestClient, settings: Settings) -> None:
     campaign_id = client.post(
-        "/api/campaigns", json={"name": "del-camp", "kind": "other", "region_pack": "global_en"}
+        "/api/campaigns", json={"name": "del-camp", "kind": "contract", "region_pack": "global_en"}
     ).json()["campaign_id"]
     app_id = client.post(
         "/api/applications",
@@ -250,7 +280,7 @@ def test_delete_application(client: TestClient, settings: Settings) -> None:
 
 def test_delete_event(client: TestClient) -> None:
     campaign_id = client.post(
-        "/api/campaigns", json={"name": "ev-camp", "kind": "other", "region_pack": "global_en"}
+        "/api/campaigns", json={"name": "ev-camp", "kind": "contract", "region_pack": "global_en"}
     ).json()["campaign_id"]
     app_id = client.post(
         "/api/applications",
@@ -279,10 +309,10 @@ def test_delete_event(client: TestClient) -> None:
 
 def test_delete_campaign(client: TestClient) -> None:
     active = client.post(
-        "/api/campaigns", json={"name": "del-c1", "kind": "other", "region_pack": "global_en"}
+        "/api/campaigns", json={"name": "del-c1", "kind": "contract", "region_pack": "global_en"}
     ).json()
     other = client.post(
-        "/api/campaigns", json={"name": "del-c2", "kind": "other", "region_pack": "global_en"}
+        "/api/campaigns", json={"name": "del-c2", "kind": "contract", "region_pack": "global_en"}
     ).json()
     client.post(f"/api/campaigns/{active['campaign_id']}/activate")  # make 'active' active again
 
@@ -313,7 +343,7 @@ def test_delete_campaign(client: TestClient) -> None:
 
 def test_duplicate_event_conflicts(client: TestClient) -> None:
     campaign_id = client.post(
-        "/api/campaigns", json={"name": "dup-ev", "kind": "other", "region_pack": "global_en"}
+        "/api/campaigns", json={"name": "dup-ev", "kind": "contract", "region_pack": "global_en"}
     ).json()["campaign_id"]
     app_id = client.post(
         "/api/applications",
@@ -328,7 +358,7 @@ def test_duplicate_event_conflicts(client: TestClient) -> None:
 
 def test_application_input_validation(client: TestClient) -> None:
     campaign_id = client.post(
-        "/api/campaigns", json={"name": "val-camp", "kind": "other", "region_pack": "global_en"}
+        "/api/campaigns", json={"name": "val-camp", "kind": "contract", "region_pack": "global_en"}
     ).json()["campaign_id"]
 
     blank = client.post(
@@ -365,7 +395,7 @@ def test_application_input_validation(client: TestClient) -> None:
 
 def test_dashboard_windows(client: TestClient) -> None:
     campaign_id = client.post(
-        "/api/campaigns", json={"name": "dash-camp", "kind": "other", "region_pack": "global_en"}
+        "/api/campaigns", json={"name": "dash-camp", "kind": "contract", "region_pack": "global_en"}
     ).json()["campaign_id"]
     now = datetime.now(UTC)
 
@@ -437,7 +467,7 @@ def test_dashboard_windows(client: TestClient) -> None:
 
 def _campaign(client: TestClient, name: str, region_pack: str = "global_en") -> int:
     return client.post(
-        "/api/campaigns", json={"name": name, "kind": "other", "region_pack": region_pack}
+        "/api/campaigns", json={"name": name, "kind": "contract", "region_pack": region_pack}
     ).json()["campaign_id"]
 
 
@@ -706,7 +736,7 @@ def test_unknown_region_pack_in_db_does_not_break_reads(
     try:
         conn.execute(
             "INSERT INTO campaign(name, kind, region_pack, flags_json, is_active)"
-            " VALUES ('gone', 'other', 'gone', '{}', 1)"
+            " VALUES ('gone', 'contract', 'gone', '{}', 1)"
         )
         campaign_id = conn.execute("SELECT campaign_id FROM campaign").fetchone()[0]
     finally:
@@ -729,3 +759,16 @@ def test_non_loopback_bind_without_auth_is_refused(tmp_path: Path) -> None:
         create_app(Settings(host="0.0.0.0"), dist_dir=tmp_path / "no-dist")
     with pytest.raises(RuntimeError):
         create_app(Settings(), dist_dir=tmp_path / "no-dist", bind_host="0.0.0.0")
+
+
+def test_a_shared_llm_key_blocks_the_first_deployment(tmp_path: Path) -> None:
+    """The handoff is a tripwire, not a note: everything about the key store assumes one
+    person on one machine, and a deployment is exactly when that stops being true."""
+    settings = Settings(host="0.0.0.0", auth_mode="password", triage="anthropic")
+    with pytest.raises(RuntimeError, match=r"docs/handoff/cloud-secrets\.md"):
+        create_app(settings, dist_dir=tmp_path / "no-dist")
+    # Local triage sends nothing anywhere, so there is no key to share.
+    create_app(
+        Settings(host="0.0.0.0", auth_mode="password", triage="rules"),
+        dist_dir=tmp_path / "no-dist",
+    )
