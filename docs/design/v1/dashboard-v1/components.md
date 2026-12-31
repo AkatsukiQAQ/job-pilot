@@ -1,4 +1,4 @@
-# Mita JobPilot · components.md（交付物 D · v0.2 · 对应 C-1 四页）
+# AcruX JobPilot · components.md（交付物 D · v0.2 · 对应 C-1 四页）
 
 配套 `tokens.css` v0.1、`i18n.json` v0.2。class 字串为 Tailwind v4；`tokens.css` 中的 `--color-*` 自动生成同名工具类（`--color-status-applied-bg` → `bg-status-applied-bg`、`--color-source-manual` → `text-source-manual`）。文案一律走字典，本文只写键名（`action.confirm`）。C-1 原型用内联样式镜像了这些 class，值一一对应。
 
@@ -27,7 +27,7 @@
 | 高亮 | `card-paper p-4 bg-cream-200 ring-2 ring-cream-400` | 待复核 KPI |
 | 头部 | `card-paper p-6 grid grid-cols-[minmax(0,1fr)_auto] gap-6 items-start` | 申请详情头部 |
 | 可点击 | `card-paper lift`（`lift` = `transition-[transform,box-shadow] duration-200 hover:-translate-y-0.5 hover:shadow-[0_2px_4px_rgba(95,75,40,.06),0_14px_28px_-12px_rgba(95,75,40,.18)]`） | 整卡链接 |
-| 占位 | 卡内 `pending rounded-[10px] px-3.5 py-4 text-center text-xs leading-[1.7]` + 加粗 `placeholder.coming_soon` + 说明 | 「Mita 的提醒」「信息源」即将推出 |
+| 占位 | 卡内 `pending rounded-[10px] px-3.5 py-4 text-center text-xs leading-[1.7]` + 加粗 `placeholder.coming_soon` + 说明 | 「AcruX 的提醒」「信息源」即将推出 |
 | 表单区 | 卡内 `mt-3.5 rounded-[10px] border border-dashed border-ink-300 bg-cream-100 p-4 grid gap-3` | 记事件、新建周期（卡内展开的次级表单） |
 
 暗色由 `[data-theme="dark"] .card-paper` 接管，组件不加 `dark:`。

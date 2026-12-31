@@ -52,7 +52,7 @@ def create_app(
         conn.close()
 
     app = FastAPI(
-        title="MITA JobPilot",
+        title="AcruX JobPilot",
         version=get_version(),
         docs_url="/api/docs",
         openapi_url="/api/openapi.json",

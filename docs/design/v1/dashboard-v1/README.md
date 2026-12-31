@@ -1,8 +1,8 @@
-# Mita JobPilot · C-1 原型（2026-09-18）
+# AcruX JobPilot · C-1 原型（2026-09-18）
 
 四页自包含 HTML，浏览器直接打开；页面间用侧栏互相跳转。
 
-- 01-dashboard.html    看板（KPI · 今日与本周 · 后续面试 · 最近变化 · 状态分布；「Mita 的提醒」「信息源」为即将推出占位）
+- 01-dashboard.html    看板（KPI · 今日与本周 · 后续面试 · 最近变化 · 状态分布；「AcruX 的提醒」「信息源」为即将推出占位）
 - 02-pipeline.html     申请 Pipeline（表格视图 · 添加申请表单 · 状态组 / track / 关键词筛选）
 - 03-application.html  申请详情（改状态 → 确认卡片 · 记事件表单 · 低置信待复核事件 · 备注）
 - 12-settings.html     信息源（空态）· 设置（周期管理 + 新建 · 时区与语言）

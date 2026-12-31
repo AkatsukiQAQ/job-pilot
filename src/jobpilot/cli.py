@@ -99,7 +99,7 @@ app = typer.Typer(
     name="jobpilot",
     no_args_is_help=True,
     add_completion=False,
-    help="MITA JobPilot: local-first, read-only job-hunting workbench.",
+    help="AcruX JobPilot: local-first, read-only job-hunting workbench.",
 )
 campaign_app = typer.Typer(help="Job-hunting campaigns (cycles).", no_args_is_help=True)
 auth_app = typer.Typer(

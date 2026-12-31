@@ -1,6 +1,6 @@
 # 设计工作流
 
-Mita JobPilot 沿用姊妹项目 MITA Finance 的设计语言（决策 D22）。UI 设计由 Claude Design 按本目录的 prompt 产出，前端直接以产出为实现依据。
+AcruX JobPilot 沿用姊妹项目 MITA Finance 的设计语言（决策 D22）。UI 设计由 Claude Design 按本目录的 prompt 产出，前端直接以产出为实现依据。
 
 | 文件 / 目录 | 用途 |
 |---|---|

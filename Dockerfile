@@ -1,4 +1,4 @@
-# MITA JobPilot runtime image. Same uv version as the developer machine; bump all three
+# AcruX JobPilot runtime image. Same uv version as the developer machine; bump all three
 # (local, this file, CI) together and re-run `uv lock`.
 FROM python:3.12-slim AS builder
 COPY --from=ghcr.io/astral-sh/uv:0.10.7 /uv /uvx /bin/
