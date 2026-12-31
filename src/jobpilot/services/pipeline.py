@@ -17,9 +17,12 @@ from __future__ import annotations
 
 import re
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from enum import StrEnum
+from zoneinfo import ZoneInfo
 
+from jobpilot import domain
 from jobpilot.classify import extract, phrases, pii
 from jobpilot.classify import triage as triage_port
 from jobpilot.classify.rules import RuleSet, SenderHit, UrlHit, match_sender, match_urls
@@ -27,8 +30,6 @@ from jobpilot.classify.rules import phrase_rule_id as _phrase_rule_id
 from jobpilot.classify.triage import Triager, TriageRequest, TriageVerdict
 from jobpilot.connectors.gmail.parse import get_address, get_body_urls
 from jobpilot.domain import (
-    ATTACH_ONLY_CATEGORIES,
-    CATEGORY_DEFAULT_EVENT,
     DEFAULT_REVIEW_THRESHOLD,
     KIND_DEFAULT_TRACK,
     NON_PROCESS_CATEGORIES,
@@ -40,6 +41,7 @@ from jobpilot.domain import (
     Campaign,
     ClassifyMethod,
     CompanyCreate,
+    Direction,
     EmailCategory,
     EmailClassification,
     EmailClassificationCreate,
@@ -48,10 +50,13 @@ from jobpilot.domain import (
     EventCreate,
     EventSource,
     EventType,
+    MailState,
+    Outcome,
     ReviewReason,
+    StepKind,
     Track,
 )
-from jobpilot.services import resolve, status
+from jobpilot.services import resolve, status, steps
 from jobpilot.store.db import transaction
 from jobpilot.store.repo import (
     ApplicationRepo,
@@ -60,10 +65,13 @@ from jobpilot.store.repo import (
     CompanyRepo,
     EmailRepo,
     EventRepo,
+    LlmCallRepo,
     RuleRepo,
 )
 
 SOURCE = "sync"
+# llm_call_log.purpose: which spend this was. The column's comment in 0001 names this one.
+LLM_PURPOSE_CLASSIFY = "email_classify"
 SUMMARY_MAX = 120  # application_event.summary column limit
 
 # Confidence a deterministic rule alone is worth, before the phrase tier agrees or disagrees.
@@ -262,17 +270,19 @@ def classify_message(
 
     # A rejection is only a rejection when a core negative phrase fired: the closing courtesy of
     # a Japanese offer letter shares most of its wording with a rejection.
-    if (
-        EmailCategory.REJECTION.value in result.scores
-        and EmailCategory.REJECTION.value not in result.core_hit
-    ):
-        result.scores.pop(EmailCategory.REJECTION.value, None)
-        result.top.pop(EmailCategory.REJECTION.value, None)
+    fail_key = (EmailCategory.RESULT.value, "outcome", Outcome.FAIL.value)
+    if fail_key in result.details and f"{fail_key[0]}:{fail_key[2]}" not in result.core_hit:
+        result.drop_detail(*fail_key)
 
     decision = _decide(sender, url_hits, result)
     category, confidence = decision.category, decision.confidence
-    category, confidence = _resolve_result_notice(category, confidence, result, review_threshold)
-    category, confidence = _apply_newsletter_gate(category, confidence, message, sender, result)
+    category, confidence, gated = _apply_newsletter_gate(
+        category, confidence, message, sender, result
+    )
+    details = _details(EmailCategory(category), result, None)
+    details, confidence = _resolve_outcome(
+        EmailCategory(category), details, confidence, result, review_threshold
+    )
 
     review_reason: ReviewReason | None = None
     if not decision.trusted(demoted):
@@ -297,15 +307,41 @@ def classify_message(
     )
     resolved = EmailCategory(category)
     is_job_related = resolved not in NON_PROCESS_CATEGORIES
-    default_event = CATEGORY_DEFAULT_EVENT[resolved]
+    if second is not None:
+        details = _details(resolved, result, second)
     override = result.event_type(category)
-    event_type = EventType(override) if override else default_event
-    needs_review = is_job_related and confidence < review_threshold
+    event_type = (
+        EventType(override)
+        if override
+        else domain.default_event(
+            resolved,
+            state=details.mail_state,
+            outcome=details.outcome,
+            kind=details.step_kind,
+        )
+    )
+    # A platform we recognise plus nothing we can read is not "no bearing on a job hunt" -- it is
+    # a failure to read, and recording it as a confident `other` is how 132 messages became
+    # invisible. It keeps the category and goes to a human.
+    unreadable = (
+        resolved is EmailCategory.OTHER
+        and second is None
+        and not gated
+        and decision.platform_rule_id is not None
+        and not result.scores
+    )
+    needs_review = (is_job_related or unreadable) and confidence < review_threshold
+    if unreadable:
+        review_reason = ReviewReason.UNREADABLE
     return (
         EmailClassificationCreate(
             msg_id=message.msg_id,
             is_job_related=is_job_related,
             category=resolved,
+            direction=Direction.INBOUND,
+            step_kind=details.step_kind,
+            mail_state=details.mail_state,
+            outcome=details.outcome,
             confidence=round(confidence, 3),
             method=ClassifyMethod.LLM if second is not None else ClassifyMethod.RULE,
             model=second.backend if second is not None else None,
@@ -322,7 +358,10 @@ def classify_message(
             else (url_hits[0].rule.platform if url_hits else None),
             event_type=event_type,
             action_required=bool(found.portal_url) or found.meeting_link_pending,
-            deadline_iso=found.deadline.isoformat() if found.deadline else None,
+            deadline_iso=found.deadline.isoformat()
+            if found.deadline
+            else _model_time(second, resolved, EmailCategory.TASK, rs.default_tz),
+            event_start_iso=_model_time(second, resolved, EmailCategory.INTERVIEW, rs.default_tz),
             meeting_url=found.meeting_url,
             meeting_link_pending=found.meeting_link_pending,
             portal_url=found.portal_url,
@@ -352,12 +391,16 @@ def _classify_outbound(
     )
     best = result.best()
     if best is None:
+        quoted = _quoted_topic(rs, message, review_threshold=review_threshold)
+        if quoted is not None:
+            return quoted
         # Nothing job-related in it: a reply to a friend, a receipt, a mail to oneself.
         return (
             EmailClassificationCreate(
                 msg_id=message.msg_id,
                 is_job_related=False,
                 category=EmailCategory.OTHER,
+                direction=Direction.OUTBOUND,
                 confidence=SELF_SENT_CONFIDENCE,
                 method=ClassifyMethod.RULE,
                 language=message.language,
@@ -370,6 +413,7 @@ def _classify_outbound(
     if category not in result.core_hit:
         confidence = min(confidence, review_threshold - 0.01)
     resolved = EmailCategory(category)
+    details = _details(resolved, result, None)
     override = result.event_type(category)
     needs_review = confidence < review_threshold
     return (
@@ -377,9 +421,21 @@ def _classify_outbound(
             msg_id=message.msg_id,
             is_job_related=True,
             category=resolved,
+            direction=Direction.OUTBOUND,
+            step_kind=details.step_kind,
+            mail_state=details.mail_state,
+            outcome=details.outcome,
             confidence=round(confidence, 3),
             method=ClassifyMethod.RULE,
-            event_type=EventType(override) if override else CATEGORY_DEFAULT_EVENT[resolved],
+            event_type=EventType(override)
+            if override
+            else domain.default_event(
+                resolved,
+                state=details.mail_state,
+                outcome=details.outcome,
+                kind=details.step_kind,
+                direction=Direction.OUTBOUND,
+            ),
             language=message.language,
             scores=dict(result.scores) or None,
             needs_review=needs_review,
@@ -387,6 +443,108 @@ def _classify_outbound(
         ),
         result,
     )
+
+
+def _quoted_topic(
+    rs: RuleSet, message: EmailMessage, *, review_threshold: float
+) -> tuple[EmailClassificationCreate, phrases.PhraseResult] | None:
+    """Which process a reply belongs to, read off the subject the user quoted back.
+
+    A reply's subject is "Re: " plus the company's own wording, so scoring it with the phrases
+    written for the user's side finds nothing: measured on one real mailbox, 91 of the 95
+    messages the user had sent were filed as unrelated, including replies to interview
+    invitations. The subject is the other side's sentence and has to be read as theirs.
+
+    What it is allowed to decide is only *which* process: no state, no outcome, no event, and
+    never above the review bar. A message the user wrote is theirs to confirm -- answering
+    "understood" must never be what marks an interview as passed.
+    """
+    theirs = phrases.score(rs.phrases, subject=message.subject, direction="inbound")
+    best = theirs.best()
+    if best is None:
+        return None
+    category, score = best
+    return (
+        EmailClassificationCreate(
+            msg_id=message.msg_id,
+            is_job_related=True,
+            category=EmailCategory(category),
+            direction=Direction.OUTBOUND,
+            confidence=round(min(_score_confidence(score), review_threshold - 0.01), 3),
+            method=ClassifyMethod.RULE,
+            language=message.language,
+            scores=dict(theirs.scores) or None,
+            needs_review=True,
+            review_reason=ReviewReason.LOW_CONFIDENCE,
+        ),
+        theirs,
+    )
+
+
+@dataclass(frozen=True)
+class _Details:
+    """The three fields the category deliberately does not encode."""
+
+    step_kind: StepKind | None = None
+    mail_state: MailState | None = None
+    outcome: Outcome | None = None
+
+
+def _details(
+    category: EmailCategory, result: phrases.PhraseResult, second: TriageVerdict | None
+) -> _Details:
+    """Read the detail fields off the winning phrase, or off the model when it answered.
+
+    The phrase table is the better source when it fired: a casual-chat invitation names the kind in so
+    many words, while a model infers it. The model fills the gaps, which is most of them.
+    """
+    name = category.value
+    kind = _enum(StepKind, result.step_kind(name)) or (second.step_kind if second else None)
+    state = _enum(MailState, result.mail_state(name)) or (second.mail_state if second else None)
+    outcome = _enum(Outcome, result.outcome(name))
+    if outcome in (None, Outcome.PENDING) and second is not None and second.outcome is not None:
+        # "pending" from the phrase table is the reason the model was asked; its answer is the
+        # one thing the phrase could not supply, so it is not outvoted by it.
+        outcome = second.outcome
+    if category is EmailCategory.INTERVIEW and state is None:
+        # An interview message that names no state is announcing one: a time is being proposed.
+        state = MailState.SCHEDULING
+    return _Details(step_kind=kind, mail_state=state, outcome=outcome)
+
+
+def _model_time(
+    second: TriageVerdict | None, category: EmailCategory, wanted: EmailCategory, tz: str
+) -> str | None:
+    """The time the model read off the mail, for the one category it belongs to.
+
+    The deterministic extractor only knows deadlines that sit beside a deadline marker, and no
+    meeting times at all -- an interview step built from mail would otherwise never have one.
+    So the model's ``when`` is used, but only where nothing better exists, only for the category
+    it fits (a meeting time for an interview, a deadline for a task), and only when it parses.
+    A time written without a zone is read in the region's zone: "14:00" in a Japanese mail is
+    14:00 in Tokyo, and reading it as UTC would put the interview nine hours late.
+    """
+    if second is None or not second.when or category is not wanted:
+        return None
+    try:
+        moment = datetime.fromisoformat(second.when.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if moment.tzinfo is None:
+        try:
+            moment = moment.replace(tzinfo=ZoneInfo(tz))
+        except Exception:
+            moment = moment.replace(tzinfo=UTC)
+    return moment.astimezone(UTC).isoformat()
+
+
+def _enum[T: StrEnum](enum: type[T], value: str | None) -> T | None:
+    if not value:
+        return None
+    try:
+        return enum(value)
+    except ValueError:
+        return None
 
 
 def _is_unsettled(category: str, confidence: float, review_threshold: float) -> bool:
@@ -499,17 +657,38 @@ def _decide(
     return Decision(EmailCategory.OTHER.value, UNKNOWN_CONFIDENCE, None, None, True)
 
 
-def _resolve_result_notice(
-    category: str, confidence: float, result: phrases.PhraseResult, review_threshold: float
-) -> tuple[str, float]:
-    """ "The results are out" says nothing by itself; the body has to say which way."""
-    if category != EmailCategory.RESULT_NOTICE.value:
-        return category, confidence
-    if EmailCategory.REJECTION.value in result.core_hit:
-        return EmailCategory.REJECTION.value, confidence
+def _resolve_outcome(
+    category: EmailCategory,
+    details: _Details,
+    confidence: float,
+    result: phrases.PhraseResult,
+    review_threshold: float,
+) -> tuple[_Details, float]:
+    """ "The results are out" says nothing by itself; the body has to say which way.
+
+    A core rejection phrase settles it as a failure and the pass marker as a pass. Anything else
+    stays ``pending`` and is held under the review threshold, which is also what lets the
+    triager be asked: a result with no direction is the clearest case of "the rules cannot say".
+    """
+    if category is not EmailCategory.RESULT:
+        return details, confidence
+    if details.outcome not in (None, Outcome.PENDING):
+        return details, confidence
+    if details.outcome is None and result.event_type(category.value) is not None:
+        # The phrase named the event outright -- a withdrawal acknowledged is the end of a
+        # process with no pass or fail in it -- so there is no direction left to find.
+        return details, confidence
+    if f"{EmailCategory.RESULT.value}:{Outcome.FAIL.value}" in result.core_hit:
+        return replace(details, outcome=Outcome.FAIL), confidence
     if result.has(phrases.PASS_MARKER):
-        return EmailCategory.SCREENING_PASS.value, confidence
-    return category, min(confidence, review_threshold - 0.01)
+        return replace(details, outcome=Outcome.PASS), confidence
+    return replace(details, outcome=Outcome.PENDING), min(confidence, review_threshold - 0.01)
+
+
+# A process phrase this strong is real mail even when it arrives with an unsubscribe footer: the
+# job boards that relay a company's own deadlines (an entry sheet due Thursday) send every one of
+# them as list mail, and the gate used to file them all as newsletters.
+GATE_OVERRIDE_SCORE = 2.5
 
 
 def _apply_newsletter_gate(
@@ -518,22 +697,25 @@ def _apply_newsletter_gate(
     message: EmailMessage,
     sender: SenderHit | None,
     result: phrases.PhraseResult,
-) -> tuple[str, float]:
+) -> tuple[str, float, bool]:
     """Bulk mail is dropped, but never at the cost of swallowing real ATS mail.
 
     All three conditions must hold: the message advertises an unsubscribe link, no verified
-    vendor rule claimed it, and it either reads like bulk mail or scored no process category at
-    all. A Greenhouse template nobody has written a phrase for yet therefore goes to review
-    rather than into the bin.
+    vendor rule claimed it, and it either scored no process category at all, or reads like bulk
+    mail *and* no process phrase fired strongly. A Greenhouse template nobody has written a phrase
+    for yet therefore goes to review rather than into the bin, and a relayed deadline survives
+    its own unsubscribe footer. The third value says whether the gate fired.
     """
     if not message.has_list_unsubscribe:
-        return category, confidence
+        return category, confidence, False
     vendor_claimed = sender is not None and sender.rule.verified
     if vendor_claimed:
-        return category, confidence
-    if result.has(phrases.NEWSLETTER_MARKER) or not result.scores:
-        return EmailCategory.NEWSLETTER.value, NEWSLETTER_CONFIDENCE
-    return category, confidence
+        return category, confidence, False
+    best = result.best()
+    strong = best is not None and best[1] >= GATE_OVERRIDE_SCORE
+    if not result.scores or (result.has(phrases.NEWSLETTER_MARKER) and not strong):
+        return EmailCategory.OTHER.value, NEWSLETTER_CONFIDENCE, True
+    return category, confidence, False
 
 
 # ---------------------------------------------------------------------------- persistence
@@ -551,8 +733,13 @@ def process_message(
     triage: Triager | None = None,
     honour_verdicts: bool = True,
     source: str = SOURCE,
+    tz: str | None = None,
 ) -> ProcessResult:
-    """Classify one stored message and write what it implies, in a single transaction."""
+    """Classify one stored message and write what it implies, in a single transaction.
+
+    ``tz`` is the user's zone (JOBPILOT_TZ); a step's date is the local date the message arrived
+    on, and the region pack's default stands in when the setting is empty.
+    """
     classifications = ClassificationRepo(conn)
     existing = classifications.get(message.msg_id)
     if existing is not None and honour_verdicts and _still_decided(conn, existing):
@@ -573,6 +760,15 @@ def process_message(
         demoted=demoted,
         triage=triage,
     )
+    # Before the transaction, and never inside it: the money left the account whether or not
+    # what the model said is worth storing, so a rolled-back classification must not also roll
+    # back the bill (constraint 5, and the 2a exit criterion that the backfill has a cost).
+    spent = _log_llm_calls(conn, triage, msg_id=message.msg_id)
+    if _asked_and_unanswered(create, spent):
+        # Paid for, and nothing usable came back. Filing this as the rules' `other` would say
+        # "no bearing on a job hunt" about a message nobody has actually read.
+        create.needs_review = True
+        create.review_reason = ReviewReason.LLM_ERROR
     with transaction(conn):
         if not create.is_job_related or EmailCategory(create.category) in NON_PROCESS_CATEGORIES:
             classifications.upsert(create)
@@ -602,7 +798,7 @@ def process_message(
             # nothing is thrown away either: the message waits in the review queue until a human
             # says which company it belongs to (decision D40) -- unless it is the kind of mail
             # that would be noise there anyway (decision D41).
-            create.needs_review = EmailCategory(create.category) not in ATTACH_ONLY_CATEGORIES
+            create.needs_review = EmailCategory(create.category) not in NON_PROCESS_CATEGORIES
             if create.needs_review:
                 create.review_reason = blocked_by
                 create.candidates = resolution.candidates or [{"name": n} for n in names] or None
@@ -623,6 +819,7 @@ def process_message(
             review_threshold=review_threshold,
             source=source,
             outbound=outbound,
+            tz=tz or rs.default_tz,
         )
         if outcome.application_id is not None:
             learn_aliases(
@@ -665,6 +862,49 @@ def _still_decided(conn: sqlite3.Connection, existing: EmailClassification) -> b
     if existing.application_id is None:
         return False
     return ApplicationRepo(conn).get(existing.application_id) is not None
+
+
+def _asked_and_unanswered(
+    create: EmailClassificationCreate, spent: list[triage_port.CallUsage]
+) -> bool:
+    """Whether a backend was paid and still left the rules to answer alone.
+
+    Only when the rules ended up deciding: a first pass that was cut off and a second that
+    answered is a success, and the verdict stands.
+    """
+    return create.method is ClassifyMethod.RULE and any(
+        call.status in triage_port.FAILED_CALL_STATUSES for call in spent
+    )
+
+
+def _log_llm_calls(
+    conn: sqlite3.Connection, triage: Triager | None, *, msg_id: int
+) -> list[triage_port.CallUsage]:
+    """One row per backend call, with the tokens it reported and what they cost.
+
+    Pulled from the backend here rather than written by the backend itself: the network half
+    has no database and should not grow one. A backend that reports nothing (the rules tier, a
+    local stub, a test fake) drains empty and this is a no-op.
+    """
+    log = LlmCallRepo(conn)
+    drained = triage_port.drain_usage(triage)
+    for spent in drained:
+        log.add(
+            purpose=LLM_PURPOSE_CLASSIFY,
+            msg_id=msg_id,
+            model=spent.model,
+            provider=spent.provider,
+            prompt_version=triage_port.PROMPT_VERSION,
+            input_tokens=spent.input_tokens,
+            output_tokens=spent.output_tokens,
+            cache_read_tokens=spent.cache_read_tokens,
+            cache_write_tokens=spent.cache_write_tokens,
+            requests=spent.requests,
+            cost_usd=spent.cost_usd,
+            price_source=spent.price_source,
+            status=spent.status,
+        )
+    return drained
 
 
 def _bump(conn: sqlite3.Connection, rule_id: str | None) -> None:
@@ -796,8 +1036,10 @@ def _attach(
     review_threshold: float,
     source: str,
     outbound: bool = False,
+    tz: str = "UTC",
 ) -> ProcessResult:
-    """Attach the message to an application it matches, append the event, re-derive the status."""
+    """Attach the message to an application it matches, append the event, move its step, and
+    re-derive the status."""
     applications = ApplicationRepo(conn)
     emails = EmailRepo(conn)
     track = _track(campaign, result)
@@ -818,7 +1060,7 @@ def _attach(
                 {"application_id": a.application_id, "role": a.role} for a in matches[:3]
             ]
             return ProcessResult(msg_id=message.msg_id, category=create.category, needs_review=True)
-        elif EmailCategory(create.category) in ATTACH_ONLY_CATEGORIES:
+        elif EmailCategory(create.category) in NON_PROCESS_CATEGORIES:
             # Decision D41: an invitation to a company briefing, a scout mail or a portal stub
             # from a company with no application is not news. It is kept for search and left
             # out of the queue, which exists for messages a human can actually settle.
@@ -845,6 +1087,25 @@ def _attach(
     )
     create.application_id = application_id
     create.event_id = event_id
+    # The ledger says the message arrived; the step says what it meant. Both, every time: a
+    # result notice is one line of evidence and one change of state, never one without the other.
+    # One message can mean two things: "first round passed -- please pick a time for the
+    # second" resolves one step and opens the next. The phrase table scores both readings, and
+    # the interview reading, when it fired alongside a result, names the round being opened.
+    # Only a reading we trust moves a step. A low-confidence one waits for the review queue,
+    # where the human's verdict moves it -- a step moved on a wrong guess has no clean undo.
+    interview = EmailCategory.INTERVIEW.value
+    if not create.needs_review:
+        steps.resolve(
+            conn,
+            application_id=application_id,
+            create=create,
+            occurred_at=_received_at(message),
+            next_round=interview in result.scores,
+            next_kind=_enum(StepKind, result.step_kind(interview)),
+            tz=tz,
+            source=source,
+        )
     if created_event:
         application = status.recompute(
             conn, application_id, source=source, review_threshold=review_threshold
@@ -952,7 +1213,7 @@ def _apply_extras(
     next_action = None
     due = None
     if (
-        create.category == EmailCategory.PORTAL_UPDATE
+        create.category == EmailCategory.PORTAL
         and application.next_action is None
         and create.portal_url
     ):

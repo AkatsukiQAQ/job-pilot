@@ -245,21 +245,25 @@ export interface CalendarEventOut {
 
 // ---------------------------------------------------------------------------- review queue
 
-export type EmailCategory =
-  | 'application_ack' | 'viewed' | 'screening_pass' | 'assessment_invite'
-  | 'scheduling_request' | 'interview_confirmed' | 'result_notice' | 'offer' | 'offer_docs'
-  | 'rejection' | 'withdrawal_ack' | 'portal_update' | 'reminder' | 'event'
-  | 'outreach' | 'newsletter' | 'system' | 'other';
+/** What one message does to a selection process. Mirrors domain.EmailCategory (migration 0004). */
+export type EmailCategory = 'applied' | 'interview' | 'task' | 'result' | 'portal' | 'other';
+
+export type StepKind =
+  | 'screening' | 'task' | 'casual' | 'intro' | 'hr' | 'technical' | 'live_coding' | 'final'
+  | 'offer_meeting';
+export type StepState = 'scheduling' | 'set' | 'passed' | 'failed' | 'cancelled';
+export type Outcome = 'pass' | 'fail' | 'offer' | 'pending' | 'withdrawn';
+export const OUTCOMES: Outcome[] = ['pass', 'fail', 'offer', 'pending', 'withdrawn'];
 
 /** Categories that are part of no selection process, so a correction to one of them needs no
  *  application to point at. Mirrors domain.NON_PROCESS_CATEGORIES; the server enforces it
  *  either way and answers 422 target_required, which the page shows as the reason. */
-export const NON_PROCESS_CATEGORIES: EmailCategory[] = ['newsletter', 'system', 'other'];
+export const NON_PROCESS_CATEGORIES: EmailCategory[] = ['other'];
 
 export type ReviewReason =
   | 'low_confidence' | 'ambiguous_company' | 'thread_company_conflict' | 'unknown_company'
   | 'no_application' | 'current_employer' | 'unverified_rule' | 'llm_error'
-  | 'injection_suspected';
+  | 'injection_suspected' | 'unreadable';
 
 export interface ReviewCandidate {
   application_id: number;
@@ -275,6 +279,9 @@ export interface ReviewItem {
   from_domain: string | null;
   received_at: string;
   category: EmailCategory;
+  outcome: Outcome | null;
+  mail_state: string | null;
+  step_kind: StepKind | null;
   confidence: number;
   company: string | null;
   stage: string | null;
@@ -292,4 +299,6 @@ export interface VerdictIn {
   track?: Track | null;
   // What the message really is, when the rules read it wrong. Corrections only.
   category?: EmailCategory | null;
+  /** Required with category=result: a rejection and an offer are both `result`. */
+  outcome?: Outcome | null;
 }

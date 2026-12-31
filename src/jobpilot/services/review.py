@@ -17,7 +17,6 @@ from typing import Any
 
 from jobpilot.classify.rules import RuleSet
 from jobpilot.domain import (
-    CATEGORY_DEFAULT_EVENT,
     KIND_DEFAULT_TRACK,
     NON_PROCESS_CATEGORIES,
     VERDICT_ACCEPTED,
@@ -33,9 +32,11 @@ from jobpilot.domain import (
     EventSource,
     EventType,
     Origin,
+    Outcome,
     Track,
+    default_event,
 )
-from jobpilot.services import pipeline, resolve, status
+from jobpilot.services import pipeline, resolve, status, steps
 from jobpilot.store.db import transaction
 from jobpilot.store.repo import (
     ApplicationRepo,
@@ -88,6 +89,11 @@ class ReviewItem:
     application_id: int | None
     event_id: int | None
     candidates: list[Candidate] = field(default_factory=list)
+    # The details the six categories do not carry; without them "result" alone does not say
+    # whether the queue is asking about a rejection or an offer.
+    outcome: str | None = None
+    mail_state: str | None = None
+    step_kind: str | None = None
 
 
 def list_queue(
@@ -123,6 +129,9 @@ def list_queue(
                 from_domain=message.from_domain,
                 received_at=datetime.fromtimestamp(message.internal_date_ms / 1000, tz=UTC),
                 category=classification.category.value,
+                outcome=classification.outcome.value if classification.outcome else None,
+                mail_state=classification.mail_state.value if classification.mail_state else None,
+                step_kind=classification.step_kind.value if classification.step_kind else None,
                 confidence=classification.confidence,
                 company=classification.company,
                 stage=classification.stage,
@@ -258,6 +267,32 @@ def _write_event(
     return event.event_id
 
 
+def _move_step(
+    conn: sqlite3.Connection,
+    *,
+    rs: RuleSet,
+    row: EmailClassification,
+    message: EmailMessage,
+    application_id: int,
+) -> None:
+    """Move the process on by a message a human just confirmed.
+
+    The pipeline only moves steps on readings it trusts; everything that went through this queue
+    reaches its step here, at the moment of the verdict, read the way the human left it. That is
+    also why nothing has to be undone on a correction: the wrong reading never moved anything.
+    """
+    steps.resolve(
+        conn,
+        application_id=application_id,
+        create=row,
+        occurred_at=_occurred_at(message),
+        next_round=EmailCategory.INTERVIEW.value in (row.scores or {}),
+        tz=rs.default_tz,
+        actor="user",
+        source=SOURCE,
+    )
+
+
 def _candidate_company(row: EmailClassification) -> int | None:
     """The company the classifier resolved, carried in candidates_json alongside the names."""
     for entry in row.candidates or []:
@@ -383,6 +418,12 @@ def accept(
             )
             target_id: int | None = event.application_id
             event_id: int | None = row.event_id
+            if row.needs_review:
+                # The pipeline attached it but held the step back (a low-confidence reading);
+                # a trusted one already moved its step and must not move a second one.
+                _move_step(
+                    conn, rs=rs, row=row, message=message, application_id=event.application_id
+                )
         else:
             application = _target_application(
                 conn,
@@ -401,6 +442,7 @@ def accept(
                 application_id=target_id,
                 review_threshold=review_threshold,
             )
+            _move_step(conn, rs=rs, row=row, message=message, application_id=target_id)
             _learn(conn, rs=rs, row=row, message=message, company_id=application.company_id)
         ClassificationRepo(conn).set_verdict(
             msg_id, VERDICT_ACCEPTED, application_id=target_id, event_id=event_id
@@ -419,6 +461,7 @@ def correct(
     company_name: str | None = None,
     track: Track | None = None,
     category: EmailCategory | None = None,
+    outcome: Outcome | None = None,
 ) -> None:
     """Fix what a message is, where it belongs, or both.
 
@@ -435,10 +478,29 @@ def correct(
     with transaction(conn):
         row, message = _pending(conn, msg_id)
         if category is not None:
-            event_type = CATEGORY_DEFAULT_EVENT[category]
-            classifications.set_category(msg_id, category=category, event_type=event_type)
+            # The details belonged to the reading being replaced. They survive only when the
+            # category stays the same -- a scheduling mail corrected to a fixed time keeps its
+            # kind -- and a result's outcome always comes from the human, never from the guess.
+            same = category is EmailCategory(row.category)
+            state = row.mail_state if same else None
+            kind = row.step_kind if same else None
+            chosen = outcome if category is EmailCategory.RESULT else None
+            event_type = default_event(
+                category, state=state, outcome=chosen, kind=kind, direction=row.direction
+            )
+            classifications.set_category(
+                msg_id,
+                category=category,
+                event_type=event_type,
+                outcome=chosen,
+                mail_state=state,
+                step_kind=kind,
+            )
             row.category = category
             row.event_type = event_type
+            row.outcome = chosen
+            row.mail_state = state
+            row.step_kind = kind
 
         # A newsletter, a system notice or plain "none of our business" belongs to no process,
         # so there is nothing to attach it to. Everything else still needs a target, including
@@ -472,6 +534,7 @@ def correct(
             application_id=application.application_id,
             review_threshold=review_threshold,
         )
+        _move_step(conn, rs=rs, row=row, message=message, application_id=application.application_id)
         _learn(conn, rs=rs, row=row, message=message, company_id=application.company_id)
         classifications.set_verdict(
             msg_id,
@@ -533,6 +596,9 @@ def item_as_dict(item: ReviewItem) -> dict[str, Any]:
         "from_domain": item.from_domain,
         "received_at": item.received_at.isoformat(),
         "category": item.category,
+        "outcome": item.outcome,
+        "mail_state": item.mail_state,
+        "step_kind": item.step_kind,
         "confidence": item.confidence,
         "company": item.company,
         "stage": item.stage,

@@ -2,24 +2,12 @@ version: 1
 # The labelling screen, in English. Same keys as every other screen.<lang>.yaml; a missing key
 # falls back to this file, and a missing file falls back to the category id itself.
 categories:
-  application_ack: application received
-  viewed: resume viewed
-  screening_pass: screening passed
-  assessment_invite: test or assignment
-  scheduling_request: pick a time
-  interview_confirmed: interview fixed
-  result_notice: result announced
-  offer: offer
-  offer_docs: onboarding papers
-  rejection: rejected
-  withdrawal_ack: withdrawal accepted
-  portal_update: check the portal
-  reminder: reminder
-  event: briefing or event
-  outreach: recruiter reaching out
-  newsletter: bulk mail
-  system: service notice
-  other: nothing to do with it
+  applied: application received
+  interview: interview
+  task: something to hand in
+  result: result
+  portal: check the portal
+  other: unrelated
 screen:
   date: date
   sender: from

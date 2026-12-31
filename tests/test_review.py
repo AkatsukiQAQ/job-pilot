@@ -20,6 +20,7 @@ from jobpilot.domain import (
     EmailCategory,
     EventType,
     Origin,
+    Outcome,
     Track,
 )
 from jobpilot.services import manual, pipeline, resolve, review
@@ -144,8 +145,8 @@ def test_queue_lists_undecided_items_with_candidates(conn, rs, campaign) -> None
 def test_queue_filters_by_account_and_category(conn, rs, campaign) -> None:
     ingest(conn, rs, campaign, sonar_mail(), demoted=frozenset({"japan:sonar_from"}))
     assert review.list_queue(conn, rs=rs, campaign=campaign, account_id=999) == []
-    assert review.list_queue(conn, rs=rs, campaign=campaign, category="offer") == []
-    assert review.list_queue(conn, rs=rs, campaign=campaign, category="interview_confirmed")
+    assert review.list_queue(conn, rs=rs, campaign=campaign, category="result") == []
+    assert review.list_queue(conn, rs=rs, campaign=campaign, category="interview")
 
 
 def test_count_matches_the_queue(conn, rs, campaign) -> None:
@@ -329,14 +330,15 @@ def test_correct_can_replace_the_reading_itself(conn, rs, campaign) -> None:
         campaign=campaign,
         review_threshold=THRESHOLD,
         application_id=wrong.application_id,
-        category=EmailCategory.REJECTION,
+        category=EmailCategory.RESULT,
+        outcome=Outcome.FAIL,
     )
     events = EventRepo(conn).list_for(wrong.application_id)
     assert [e.event_type for e in events] == [EventType.REJECTION]
     stored = ClassificationRepo(conn).get(wrong.msg_id)
     assert stored is not None
     # Stored, not just applied: the queue, the search and every later re-read show this row.
-    assert stored.category == EmailCategory.REJECTION
+    assert stored.category == EmailCategory.RESULT
     assert stored.event_type is EventType.REJECTION
     application = ApplicationRepo(conn).get(wrong.application_id)
     assert application is not None and application.auto_status is ApplicationStatus.REJECTED
@@ -353,7 +355,8 @@ def test_correct_changes_the_reading_and_the_target_at_once(conn, rs, campaign) 
         campaign=campaign,
         review_threshold=THRESHOLD,
         application_id=target,
-        category=EmailCategory.OFFER,
+        category=EmailCategory.RESULT,
+        outcome=Outcome.OFFER,
     )
     assert EventRepo(conn).list_for(wrong.application_id) == []
     moved = EventRepo(conn).list_for(target)
@@ -372,12 +375,12 @@ def test_correcting_to_a_category_with_no_process_needs_no_target(conn, rs, camp
         rs=rs,
         campaign=campaign,
         review_threshold=THRESHOLD,
-        category=EmailCategory.NEWSLETTER,
+        category=EmailCategory.OTHER,
     )
     assert EventRepo(conn).list_for(wrong.application_id) == []
     stored = ClassificationRepo(conn).get(wrong.msg_id)
     assert stored is not None
-    assert stored.category == EmailCategory.NEWSLETTER
+    assert stored.category == EmailCategory.OTHER
     assert stored.user_verdict == "corrected"
     assert stored.application_id is None
     assert stored.is_job_related is False

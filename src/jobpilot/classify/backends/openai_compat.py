@@ -7,20 +7,31 @@ address, nothing leaves the machine at all -- which is the honest answer for a m
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
 from jobpilot.classify.backends import prompt
 from jobpilot.classify.backends.anthropic import SECOND_PASS_BELOW, MissingCredentials
 from jobpilot.classify.backends.http import post_json
-from jobpilot.classify.triage import BACKEND_OPENAI_COMPAT, TriageRequest, TriageVerdict
+from jobpilot.classify.triage import (
+    BACKEND_OPENAI_COMPAT,
+    CALL_NO_REPLY,
+    CALL_OK,
+    CALL_TRUNCATED,
+    CallUsage,
+    TriageRequest,
+    TriageVerdict,
+    price,
+)
 
 if TYPE_CHECKING:
     from jobpilot.secrets import SecretStore
     from jobpilot.settings import Settings
 
-MAX_TOKENS = 200
+# Same ceiling as the Anthropic backend, for the same reason: a reasoning model's own tokens
+# count against it, and a reply cut off mid-JSON is indistinguishable from an abstention.
+MAX_TOKENS = 1000
 
 
 @dataclass
@@ -30,6 +41,10 @@ class OpenAICompatTriager:
     api_key: str | None = None  # local servers usually want none
     timeout: float = 20.0
     name: str = BACKEND_OPENAI_COMPAT
+    # A local server costs nothing, so these stay unset there and the log says so.
+    price_input_per_mtok: float | None = None
+    price_output_per_mtok: float | None = None
+    _usage: list[CallUsage] = field(default_factory=list, repr=False)
 
     @classmethod
     def from_settings(
@@ -48,7 +63,14 @@ class OpenAICompatTriager:
             base_url=base,
             api_key=key,
             timeout=float(settings.llm_timeout_seconds),
+            price_input_per_mtok=settings.llm_price_input_per_mtok,
+            price_output_per_mtok=settings.llm_price_output_per_mtok,
         )
+
+    def drain_usage(self) -> list[CallUsage]:
+        out = list(self._usage)
+        self._usage.clear()
+        return out
 
     @property
     def host(self) -> str:
@@ -82,7 +104,48 @@ class OpenAICompatTriager:
             allowed_host=self.host,
             timeout=self.timeout,
         )
+        self._usage.append(self._spent(answer))
         return prompt.parse(_text_of(answer), backend=f"{BACKEND_OPENAI_COMPAT}:{self.model}")
+
+    def _spent(self, answer: dict[str, Any] | None) -> CallUsage:
+        usage = (answer or {}).get("usage")
+        usage = usage if isinstance(usage, dict) else {}
+        input_tokens = _int(usage, "prompt_tokens", "input_tokens")
+        output_tokens = _int(usage, "completion_tokens", "output_tokens")
+        cost, source = price(
+            input_tokens,
+            output_tokens,
+            input_per_mtok=self.price_input_per_mtok,
+            output_per_mtok=self.price_output_per_mtok,
+        )
+        return CallUsage(
+            model=f"{BACKEND_OPENAI_COMPAT}:{self.model}",
+            provider=BACKEND_OPENAI_COMPAT,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            cost_usd=cost,
+            price_source=source,
+            status=_status_of(answer),
+        )
+
+
+def _status_of(answer: dict[str, Any] | None) -> str:
+    """OpenAI's spelling of the same three outcomes: `length` is Anthropic's `max_tokens`."""
+    if not answer:
+        return CALL_NO_REPLY
+    choices = answer.get("choices")
+    first = choices[0] if isinstance(choices, list) and choices else {}
+    if isinstance(first, dict) and first.get("finish_reason") == "length":
+        return CALL_TRUNCATED
+    return CALL_OK
+
+
+def _int(usage: dict[str, Any], *names: str) -> int:
+    for name in names:
+        value = usage.get(name)
+        if isinstance(value, int):
+            return value
+    return 0
 
 
 def _text_of(answer: dict[str, Any] | None) -> str:

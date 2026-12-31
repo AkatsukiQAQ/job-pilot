@@ -70,7 +70,7 @@ class UrlRule(Sourced):
     host_pattern: str  # regex on the URL host
     path_pattern: str | None = None  # regex on the path; named group 'company' yields a slug
     platform: str
-    category: str | None = None  # e.g. 'assessment_invite' for test vendors
+    category: str | None = None  # e.g. 'task' for test vendors
     gate: bool = True
 
 
@@ -95,6 +95,12 @@ class PhraseEntry(Sourced):
     direction: PhraseDirection = "inbound"
     event_type: str | None = None  # overrides CATEGORY_DEFAULT_EVENT
     track_hint: str | None = None  # 'intern' when the phrase implies an internship process
+    # The three things the six categories deliberately do not encode. A phrase that names one
+    # says so here: the Japanese for a casual chat is step_kind=casual, a request to arrange a date
+    # is mail_state=scheduling, the stock regret formula is outcome=fail.
+    step_kind: str | None = None
+    mail_state: str | None = None
+    outcome: str | None = None
 
 
 class CompanySuffix(Sourced):

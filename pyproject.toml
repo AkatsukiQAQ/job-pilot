@@ -69,6 +69,11 @@ ignore = ["E501"]                            # long source_url comments in regio
 # Same reason: these assert on sender display names exactly as Japanese mail writes them,
 # bracketed legal forms included -- and the brackets are half the point of the test.
 "tests/test_resolve.py" = ["RUF001"]
+# Same reason: subjects copied in the shape real mail has them, full-width brackets and all --
+# whether NFKC folds them before matching is part of what these tests check.
+"tests/test_classify_phrases.py" = ["RUF001"]
+"tests/test_pipeline.py" = ["RUF001"]
+"tests/test_steps.py" = ["RUF001"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["jobpilot"]

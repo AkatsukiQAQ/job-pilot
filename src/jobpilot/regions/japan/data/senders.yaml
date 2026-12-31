@@ -104,7 +104,7 @@ items:
   - rule_id: offerbox_from
     from_pattern: '@offerbox\.jp$'
     platform: offerbox
-    category: outreach
+    category: other
     gate: true
     relay: true
     company_from: subject
@@ -114,7 +114,7 @@ items:
   - rule_id: wantedly_from
     from_pattern: '@wantedly\.com$'
     platform: wantedly
-    category: outreach
+    category: other
     gate: true
     relay: true
     company_from: subject
@@ -168,7 +168,7 @@ items:
   - rule_id: spi_from
     from_pattern: '@arorua\.net$'
     platform: spi
-    category: assessment_invite
+    category: task
     gate: true
     company_from: none
     verified: true

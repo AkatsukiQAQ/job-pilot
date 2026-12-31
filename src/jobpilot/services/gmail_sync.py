@@ -708,6 +708,7 @@ def _classify_pending(
                 demoted=demoted,
                 triage=triage,
                 honour_verdicts=honour_verdicts,
+                tz=settings.tz,
             )
         except Exception:
             state.errors += 1

@@ -23,7 +23,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from itertools import pairwise
 
-from jobpilot.domain import ATTACH_ONLY_CATEGORIES, NON_PROCESS_CATEGORIES, EmailCategory
+from jobpilot.domain import NON_PROCESS_CATEGORIES, EmailCategory
 from jobpilot.evals.dataset import Pool, RunRow
 
 GROUP_PROCESS = "process"
@@ -31,11 +31,15 @@ GROUP_ATTACH = "attach"
 GROUP_NONE = "none"
 BUCKETS = (0.0, 0.5, 0.6, 0.7, 0.8, 0.9, 1.01)
 
+# A portal notice is its own group: it moves no state by itself, but unlike `other` it is a
+# step a human must take. Calling it a state change and calling it nothing are different mistakes.
+_ATTACH: frozenset[EmailCategory] = frozenset({EmailCategory.PORTAL})
+
 
 def group_of(category: EmailCategory) -> str:
     if category in NON_PROCESS_CATEGORIES:
         return GROUP_NONE
-    if category in ATTACH_ONLY_CATEGORIES:
+    if category in _ATTACH:
         return GROUP_ATTACH
     return GROUP_PROCESS
 

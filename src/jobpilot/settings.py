@@ -81,6 +81,11 @@ class Settings(BaseSettings):
     llm_timeout_seconds: float = Field(default=20.0, ge=1.0, le=120.0)
     # Base URL of an OpenAI-compatible server (Ollama, LM Studio, vLLM) for triage=openai_compat.
     llm_base_url: str | None = None
+    # USD per million tokens, from the provider's price page for the configured model. Prices
+    # change and vary per account, so they are configuration, never a table in the code: with
+    # neither set, llm_call_log still records the tokens and leaves cost_usd empty.
+    llm_price_input_per_mtok: float | None = Field(default=None, ge=0.0)
+    llm_price_output_per_mtok: float | None = Field(default=None, ge=0.0)
 
     # secrets
     secret_backend: SecretBackend = "auto"

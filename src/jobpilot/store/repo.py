@@ -11,6 +11,7 @@ import sqlite3
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from enum import StrEnum
 from typing import Any
 
 from jobpilot.domain import (
@@ -36,14 +37,20 @@ from jobpilot.domain import (
     EmailMessageCreate,
     EventCreate,
     EventType,
+    MailState,
     MatchedBy,
+    Outcome,
     PiiKind,
+    SelectionStep,
+    SelectionStepCreate,
     SourceHealth,
     SourceState,
     StatusSetBy,
+    StepKind,
     Track,
 )
 from jobpilot.store.db import to_iso, transaction, utc_now_iso
+from jobpilot.textutil import nfkc
 
 Actor = str  # 'user' | 'llm' | 'system' (enforced by the audit_log CHECK constraint)
 
@@ -393,7 +400,12 @@ class CompanyRepo:
     def rename(
         self, company_id: int, name: str, *, actor: Actor = "user", source: str = "web"
     ) -> Company:
-        """Change the display name only (name_norm stays, so matching is unaffected). Audited."""
+        """Change the display name only (name_norm stays, so matching is unaffected). Audited.
+
+        The new spelling is also kept as an alias. Renaming a company from its katakana spelling to M3 is a statement that
+        both names mean this company, and without the alias the next mail that says "M3" would
+        resolve to nobody -- the rename would have made matching worse, not better.
+        """
         with transaction(self.conn):
             before = self.conn.execute(
                 "SELECT * FROM company WHERE company_id = ?", (company_id,)
@@ -405,6 +417,14 @@ class CompanyRepo:
                 (name, utc_now_iso(), company_id),
             ).fetchone()
             assert row is not None
+            for spelling in (str(before["name"]), name):
+                alias = nfkc(spelling).casefold().strip()
+                if alias:
+                    self.conn.execute(
+                        "INSERT OR IGNORE INTO company_alias(kind, alias_norm, company_id, source)"
+                        " VALUES ('name', ?, ?, ?)",
+                        (alias, company_id, "user"),
+                    )
             write_audit(
                 self.conn,
                 actor=actor,
@@ -1289,6 +1309,10 @@ class ClassificationRepo:
             "msg_id": new.msg_id,
             "is_job_related": int(new.is_job_related),
             "category": new.category.value,
+            "direction": new.direction.value,
+            "step_kind": new.step_kind.value if new.step_kind else None,
+            "mail_state": new.mail_state.value if new.mail_state else None,
+            "outcome": new.outcome.value if new.outcome else None,
             "company": new.company,
             "company_slug": new.company_slug,
             "role": new.role,
@@ -1382,22 +1406,35 @@ class ClassificationRepo:
             )
 
     def set_category(
-        self, msg_id: int, *, category: EmailCategory, event_type: EventType | None
+        self,
+        msg_id: int,
+        *,
+        category: EmailCategory,
+        event_type: EventType | None,
+        outcome: Outcome | None = None,
+        mail_state: MailState | None = None,
+        step_kind: StepKind | None = None,
     ) -> None:
         """Replace what the rules decided this message is, because a human said otherwise.
 
         Stored rather than kept in the verdict alone: the queue, the search and every later
         re-read show this row again, and they would all keep showing the wrong reading. Like
         set_verdict, a targeted UPDATE -- an upsert would rewrite the classifier's own columns.
+        The detail fields are written as given, None included: they belonged to the reading the
+        human just rejected, and a rejection's outcome left on a scheduling mail is a lie.
         """
         with transaction(self.conn):
             self.conn.execute(
                 "UPDATE email_classification SET category = ?, event_type = ?,"
-                " is_job_related = ? WHERE msg_id = ?",
+                " is_job_related = ?, outcome = ?, mail_state = ?, step_kind = ?"
+                " WHERE msg_id = ?",
                 (
                     category.value,
                     event_type.value if event_type is not None else None,
                     0 if category in NON_PROCESS_CATEGORIES else 1,
+                    outcome.value if outcome is not None else None,
+                    mail_state.value if mail_state is not None else None,
+                    step_kind.value if step_kind is not None else None,
                     msg_id,
                 ),
             )
@@ -1993,6 +2030,137 @@ class CalendarEventRepo:
             )
 
 
+class StepRepo:
+    """The steps of one process. Mutable, audited, and ordered by ``seq``.
+
+    Every write goes through ``write_audit`` for the same reason the application table does: a
+    step changes state on the strength of one sentence in one mail, and when that reading turns
+    out to be wrong the trail has to show which message moved it.
+    """
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self.conn = conn
+
+    def list(self, application_id: int) -> list[SelectionStep]:
+        rows = self.conn.execute(
+            "SELECT * FROM selection_step WHERE application_id = ? ORDER BY seq",
+            (application_id,),
+        ).fetchall()
+        return [SelectionStep.from_row(r) for r in rows]
+
+    def get(self, step_id: int) -> SelectionStep | None:
+        row = self.conn.execute(
+            "SELECT * FROM selection_step WHERE step_id = ?", (step_id,)
+        ).fetchone()
+        return SelectionStep.from_row(row) if row is not None else None
+
+    def add(
+        self, new: SelectionStepCreate, *, actor: Actor = "system", source: str = "sync"
+    ) -> SelectionStep:
+        with transaction(self.conn):
+            row = self.conn.execute(
+                "INSERT INTO selection_step(application_id, seq, kind, auto_state, user_state,"
+                " occurred_on, scheduled_at, deadline_at, submitted_on, meeting_url, portal_url,"
+                " source_msg_id, note)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
+                (
+                    new.application_id,
+                    new.seq,
+                    new.kind.value if new.kind else None,
+                    new.auto_state.value,
+                    new.user_state.value if new.user_state else None,
+                    new.occurred_on,
+                    to_iso(new.scheduled_at) if new.scheduled_at else None,
+                    to_iso(new.deadline_at) if new.deadline_at else None,
+                    new.submitted_on,
+                    new.meeting_url,
+                    new.portal_url,
+                    new.source_msg_id,
+                    new.note,
+                ),
+            ).fetchone()
+            assert row is not None
+            write_audit(
+                self.conn,
+                actor=actor,
+                action="step.add",
+                table_name="selection_step",
+                row_id=int(row["step_id"]),
+                before=None,
+                after=row,
+                source=source,
+            )
+        return SelectionStep.from_row(row)
+
+    def update(
+        self,
+        step_id: int,
+        *,
+        actor: Actor = "system",
+        source: str = "sync",
+        **fields: Any,
+    ) -> SelectionStep:
+        """Change the named columns and nothing else. Enum values are stored as their text."""
+        allowed = {
+            "kind",
+            "auto_state",
+            "user_state",
+            "occurred_on",
+            "scheduled_at",
+            "deadline_at",
+            "submitted_on",
+            "meeting_url",
+            "portal_url",
+            "source_msg_id",
+            "note",
+        }
+        unknown = set(fields) - allowed
+        if unknown:
+            raise ValueError(f"selection_step has no column {sorted(unknown)}")
+        values: dict[str, Any] = {}
+        for name, value in fields.items():
+            if isinstance(value, StrEnum):
+                values[name] = value.value
+            elif isinstance(value, datetime):
+                values[name] = to_iso(value)
+            else:
+                values[name] = value
+        if not values:
+            current = self.get(step_id)
+            assert current is not None
+            return current
+        with transaction(self.conn):
+            before = self.conn.execute(
+                "SELECT * FROM selection_step WHERE step_id = ?", (step_id,)
+            ).fetchone()
+            if before is None:
+                raise KeyError(step_id)
+            sets = ", ".join(f"{name} = ?" for name in values)
+            row = self.conn.execute(
+                f"UPDATE selection_step SET {sets}, updated_at = ? WHERE step_id = ? RETURNING *",
+                (*values.values(), utc_now_iso(), step_id),
+            ).fetchone()
+            assert row is not None
+            write_audit(
+                self.conn,
+                actor=actor,
+                action="step.update",
+                table_name="selection_step",
+                row_id=step_id,
+                before=before,
+                after=row,
+                source=source,
+            )
+        return SelectionStep.from_row(row)
+
+    def next_seq(self, application_id: int) -> int:
+        row = self.conn.execute(
+            "SELECT COALESCE(MAX(seq), 0) + 1 AS n FROM selection_step WHERE application_id = ?",
+            (application_id,),
+        ).fetchone()
+        return int(row["n"])
+
+
 __all__ = [
     "Actor",
     "ApplicationRepo",
@@ -2012,6 +2180,7 @@ __all__ = [
     "SenderCount",
     "SendersReport",
     "SourceStateRepo",
+    "StepRepo",
     "status_sort_key",
     "write_audit",
 ]

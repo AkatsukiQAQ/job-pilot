@@ -168,6 +168,80 @@ def test_migrations_carry_existing_rows_across_a_table_rebuild(tmp_path: Path) -
     c.close()
 
 
+# Old category -> (category, outcome, mail_state, is_job_related) after 0004.
+_OLD_TO_NEW: dict[str, tuple[str, str | None, str | None, int]] = {
+    "application_ack": ("applied", None, None, 1),
+    "viewed": ("result", "pending", None, 1),
+    "screening_pass": ("result", "pass", None, 1),
+    "assessment_invite": ("task", None, None, 1),
+    "scheduling_request": ("interview", None, "scheduling", 1),
+    "interview_confirmed": ("interview", None, "set", 1),
+    "result_notice": ("result", "pending", None, 1),
+    "offer": ("result", "offer", None, 1),
+    "offer_docs": ("result", "offer", None, 1),
+    "rejection": ("result", "fail", None, 1),
+    "withdrawal_ack": ("result", None, None, 1),
+    "portal_update": ("portal", None, None, 1),
+    "reminder": ("interview", None, "reminder", 1),
+    "event": ("other", None, None, 0),
+    "outreach": ("other", None, None, 0),
+    "newsletter": ("other", None, None, 0),
+    "system": ("other", None, None, 0),
+    "other": ("other", None, None, 0),
+}
+
+
+def test_0004_maps_every_old_category_and_loses_no_row(tmp_path: Path) -> None:
+    """The eighteen-category rows of a real mailbox, carried into the six-category model."""
+    before_0004 = tmp_path / "mig"
+    before_0004.mkdir()
+    for version, name, sql in list_migrations(default_migrations_dir()):
+        if version < 4:
+            (before_0004 / f"{version:04d}_{name}.sql").write_text(sql, encoding="utf-8")
+
+    c = connect(tmp_path / "data.db")
+    run_migrations(c, before_0004)
+    c.execute(
+        "INSERT INTO email_account(account_id, email, token_ref) VALUES (1, 'me@example.com', 't')"
+    )
+    for i, old in enumerate(_OLD_TO_NEW, start=1):
+        c.execute(
+            "INSERT INTO email_message(msg_id, account_id, gmail_id, thread_id, internal_date_ms,"
+            " raw_format, label_ids_json) VALUES (?, 1, ?, ?, 1700000000000, 'metadata', ?)",
+            (i, f"g{i}", f"t{i}", '["SENT"]' if old == "other" else '["INBOX"]'),
+        )
+        c.execute(
+            "INSERT INTO email_classification(msg_id, is_job_related, category, confidence, method)"
+            " VALUES (?, 1, ?, 0.9, 'rule')",
+            (i, old),
+        )
+    c.commit()
+
+    # Whatever else is pending by now, 0004 is the one that has to carry these rows over.
+    assert "0004_steps" in run_migrations(c)
+    rows = {
+        int(r["msg_id"]): r
+        for r in c.execute(
+            "SELECT msg_id, category, outcome, mail_state, is_job_related, direction"
+            " FROM email_classification"
+        )
+    }
+    assert len(rows) == len(_OLD_TO_NEW)
+    for i, (old, (category, outcome, state, related)) in enumerate(_OLD_TO_NEW.items(), start=1):
+        row = rows[i]
+        assert (row["category"], row["outcome"], row["mail_state"], row["is_job_related"]) == (
+            category,
+            outcome,
+            state,
+            related,
+        ), old
+        # Direction was never stored; the migration reads it off the SENT label.
+        assert row["direction"] == ("outbound" if old == "other" else "inbound"), old
+    assert c.execute("SELECT COUNT(*) FROM selection_step").fetchone()[0] == 0
+    assert c.execute("PRAGMA foreign_key_check").fetchall() == []
+    c.close()
+
+
 def test_migration_files_have_no_transaction_control_or_seed_rows() -> None:
     for _, name, sql in list_migrations(default_migrations_dir()):
         body = _TRIGGER_RE.sub("", sql)  # trigger bodies legitimately contain INSERT
@@ -456,7 +530,7 @@ def test_classification_repo_upsert_and_cache(conn: sqlite3.Connection) -> None:
         EmailClassificationCreate(
             msg_id=msg_id,
             is_job_related=True,
-            category=EmailCategory.INTERVIEW_CONFIRMED,
+            category=EmailCategory.INTERVIEW,
             confidence=0.8,
             method=ClassifyMethod.LLM,
             prompt_version="v1",

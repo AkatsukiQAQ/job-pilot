@@ -10,7 +10,7 @@ items:
     host_pattern: '^mypage\.\d{4}\.i-webs\.jp$'
     path_pattern: '^/(?P<company>[a-z0-9-]+?)20\d\d/'
     platform: iweb
-    category: portal_update
+    category: portal
     gate: true
     verified: true
     source_url: https://i-web-ats.humanage.co.jp/
@@ -19,7 +19,7 @@ items:
     host_pattern: '^([a-z0-9-]+\.)?i-web\.jpn\.com$'
     path_pattern: '^/(?P<company>[a-z0-9-]+?)20\d\d/'
     platform: iweb
-    category: portal_update
+    category: portal
     gate: true
     verified: true
     source_url: https://i-web-ats.humanage.co.jp/about/
@@ -37,7 +37,7 @@ items:
     host_pattern: '^job\.axol\.jp$'
     path_pattern: null
     platform: axol
-    category: portal_update
+    category: portal
     gate: true
     verified: false  # named in REQUIREMENTS 5.4; no vendor page captured in the research
     source_url: null
@@ -46,7 +46,7 @@ items:
     host_pattern: '^([a-z0-9-]+\.)?e2r\.jp$'
     path_pattern: null
     platform: e2r
-    category: portal_update
+    category: portal
     gate: true
     verified: false  # vendor unknown; the site shows only a company copyright line
     source_url: null
@@ -93,7 +93,7 @@ items:
     host_pattern: '^([a-z0-9-]+\.)?arorua\.net$'
     path_pattern: null
     platform: spi
-    category: assessment_invite
+    category: task
     gate: true
     verified: true
     source_url: https://www.spi.recruit.co.jp/testcenter/faq.html
@@ -102,7 +102,7 @@ items:
     host_pattern: '^[a-z0-9-]+\.e-exams\d?\.jp$'
     path_pattern: null
     platform: shl
-    category: assessment_invite
+    category: task
     gate: true
     verified: true
     source_url: https://job.career-tasu.jp/guide/step/136/
@@ -111,7 +111,7 @@ items:
     host_pattern: '^([a-z0-9-]+\.)?(c-personal\.com|e-gitest\.com|e-assessment\.jp)$'
     path_pattern: null
     platform: tgweb
-    category: assessment_invite
+    category: task
     gate: true
     verified: true
     source_url: https://job.career-tasu.jp/guide/step/136/
@@ -120,7 +120,7 @@ items:
     host_pattern: '^([a-z0-9-]+\.)?paiza\.jp$'
     path_pattern: null
     platform: paiza
-    category: assessment_invite
+    category: task
     gate: true
     verified: false
     source_url: null
@@ -130,7 +130,7 @@ items:
     host_pattern: '^([a-z0-9-]+\.)?(timerex\.net|spirinc\.com|chouseisan\.com|eeasy\.jp)$'
     path_pattern: null
     platform: jp_scheduler
-    category: scheduling_request
+    category: interview
     gate: true
     verified: false  # listed only in a compound research bullet; confirm from real headers
     source_url: null

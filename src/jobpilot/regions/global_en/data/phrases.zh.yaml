@@ -6,21 +6,22 @@
 version: 1
 items:
   - phrase: '感谢您(应聘|投递|的投递)'
-    category: application_ack
+    category: applied
     weight: 2.5
     regex: true
     scope: any
     verified: false
     source_url: null
   - phrase: '(已收到您的简历|投递成功)'
-    category: application_ack
+    category: applied
     weight: 2.5
     regex: true
     scope: any
     verified: false
     source_url: null
   - phrase: '(面试邀请|面试通知|邀请您参加面试)'
-    category: interview_confirmed
+    category: interview
+    mail_state: set
     weight: 2.5
     regex: true
     scope: any
@@ -28,28 +29,32 @@ items:
     verified: false
     source_url: https://zhaopin.hrloo.com/hr/tools/template/120
   - phrase: '面试安排'
-    category: scheduling_request
+    category: interview
+    mail_state: scheduling
     weight: 2.0
     scope: any
     verified: false
     source_url: https://zhaopin.hrloo.com/hr/tools/template/120
   - phrase: '(笔试|在线测评|编程测试)(通知|邀请)?'
-    category: assessment_invite
+    category: task
     weight: 2.5
     regex: true
     scope: any
     event_type: web_test
+    step_kind: task
     verified: false
     source_url: null
   - phrase: '很遗憾'
-    category: rejection
+    category: result
+    outcome: fail
     weight: 3.0
     core: true
     scope: body
     verified: false
     source_url: null
   - phrase: '(暂不合适|不太匹配|未能通过)'
-    category: rejection
+    category: result
+    outcome: fail
     weight: 3.0
     regex: true
     core: true
@@ -57,7 +62,8 @@ items:
     verified: false
     source_url: null
   - phrase: '(录用通知|录用意向|入职通知)'
-    category: offer
+    category: result
+    outcome: offer
     weight: 3.0
     regex: true
     scope: any
@@ -65,7 +71,7 @@ items:
     verified: false
     source_url: null
   - phrase: '(实习生?招聘|暑期实习)'
-    category: event
+    category: other
     weight: 1.5
     regex: true
     scope: any
@@ -127,5 +133,40 @@ items:
     category: generic_anchor
     weight: 1.0
     scope: any
+    verified: false
+    source_url: null
+
+  # ---------------------------------------------------------------- which kind of meeting
+  # Kind-only signals: low weight, so they add to an interview reading without deciding one.
+  - phrase: '(技术|技術)(面试|面|面谈)'
+    category: interview
+    weight: 1.0
+    regex: true
+    scope: any
+    step_kind: technical
+    verified: false
+    source_url: null
+  - phrase: '(hr|人事|人力)(面试|面|面谈)'
+    category: interview
+    weight: 1.0
+    regex: true
+    scope: any
+    step_kind: hr
+    verified: false
+    source_url: null
+  - phrase: '(终面|最终面试|总监面|高管面)'
+    category: interview
+    weight: 1.0
+    regex: true
+    scope: any
+    step_kind: final
+    verified: false
+    source_url: null
+  - phrase: '(现场编程|在线编程面试|手撕代码)'
+    category: interview
+    weight: 1.0
+    regex: true
+    scope: any
+    step_kind: live_coding
     verified: false
     source_url: null

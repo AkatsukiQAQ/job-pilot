@@ -77,7 +77,7 @@ items:
   - rule_id: hirevue_from
     from_pattern: '@hirevue\.com$'
     platform: hirevue
-    category: assessment_invite
+    category: task
     gate: true
     company_from: display_name
     verified: false  # domain confirmed by a fraud-warning page; exact local-part unconfirmed
@@ -86,7 +86,7 @@ items:
   - rule_id: hackerrank_from
     from_pattern: '@hackerrank\.com$'
     platform: hackerrank
-    category: assessment_invite
+    category: task
     gate: true
     company_from: display_name
     verified: true
@@ -125,7 +125,7 @@ items:
   - rule_id: zoom_system_from
     from_pattern: '@zoom\.us$'
     platform: zoom
-    category: system
+    category: other
     gate: false
     verified: true
     source_url: https://support.zoom.com/hc/ja/article?id=zm_kb&sysparm_article=KB0060118
@@ -144,7 +144,7 @@ items:
   - rule_id: linkedin_messages_from
     from_pattern: '^(messages|inmail-hit-reply)-?noreply@linkedin\.com$'
     platform: linkedin
-    category: outreach
+    category: other
     gate: true
     relay: true
     company_from: subject
@@ -154,7 +154,7 @@ items:
   - rule_id: linkedin_alerts_from
     from_pattern: '^(jobalerts-noreply|jobs-listings)@linkedin\.com$'
     platform: linkedin
-    category: newsletter
+    category: other
     gate: false
     relay: true
     verified: false
@@ -163,7 +163,7 @@ items:
   - rule_id: linkedin_marketing_from
     from_pattern: '@e[a-z]?\.linkedin\.com$'
     platform: linkedin
-    category: newsletter
+    category: other
     gate: false
     relay: true
     verified: false
@@ -172,7 +172,7 @@ items:
   - rule_id: indeed_apply_from
     from_pattern: '^indeedapply@indeed\.com$'
     platform: indeed
-    category: application_ack
+    category: applied
     gate: true
     relay: true
     company_from: subject

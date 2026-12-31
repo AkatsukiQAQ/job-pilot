@@ -20,7 +20,7 @@ items:
     host_pattern: '^app\.greenhouse\.io$'
     path_pattern: '^/scheduling'
     platform: greenhouse
-    category: scheduling_request
+    category: interview
     gate: true
     verified: false
     source_url: https://support.greenhouse.io/hc/en-us/articles/17675865619099-Greenhouse-Recruiting-no-reply-email-addresses
@@ -47,7 +47,7 @@ items:
     host_pattern: '^app\.ashbyhq\.com$'
     path_pattern: null
     platform: ashby
-    category: scheduling_request
+    category: interview
     gate: true
     verified: false
     source_url: https://docs.ashbyhq.com/email-domain-setup
@@ -84,7 +84,7 @@ items:
     host_pattern: '^([a-z0-9-]+\.)?hirevue\.com$'
     path_pattern: null
     platform: hirevue
-    category: assessment_invite
+    category: task
     gate: true
     verified: false
     source_url: https://careers.rtx.com/global/en/recruitment-fraud
@@ -93,7 +93,7 @@ items:
     host_pattern: '^([a-z0-9-]+\.)?(hackerrank|codility|codesignal|coderbyte)\.com$'
     path_pattern: null
     platform: coding_test
-    category: assessment_invite
+    category: task
     gate: true
     verified: false  # domain-level only; no vendor page names the mail template
     source_url: https://support.hackerrank.com/articles/1258426835-best-practices-for-email-delivery-and-bounce-management
@@ -103,7 +103,7 @@ items:
     host_pattern: '^([a-z0-9-]+\.)?calendly\.com$'
     path_pattern: null
     platform: calendly
-    category: scheduling_request
+    category: interview
     gate: true
     verified: true
     source_url: https://calendly.com/help/calendly-scheduling-notifications
@@ -112,7 +112,7 @@ items:
     host_pattern: '^calendar\.app\.google$'
     path_pattern: null
     platform: google_calendar
-    category: scheduling_request
+    category: interview
     gate: true
     verified: false
     source_url: https://support.google.com/a/answer/14957193
@@ -121,7 +121,7 @@ items:
     host_pattern: '^([a-z0-9-]+\.)?youcanbook\.me$'
     path_pattern: null
     platform: youcanbookme
-    category: scheduling_request
+    category: interview
     gate: true
     verified: false  # listed only in a compound research bullet; confirm from a real header
     source_url: https://docs.ashbyhq.com/email-domain-setup

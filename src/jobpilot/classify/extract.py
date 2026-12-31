@@ -17,9 +17,10 @@ from zoneinfo import ZoneInfo
 
 from jobpilot.classify import phrases
 from jobpilot.classify.rules import RuleSet, UrlHit
+from jobpilot.domain import EmailCategory
 
 DATE_PATTERN = "date_pattern"
-PORTAL_CATEGORY = "portal_update"
+PORTAL_CATEGORY = EmailCategory.PORTAL.value
 # How far from a deadline marker a date may sit and still be read as that deadline.
 DEADLINE_WINDOW = 60
 # A due date further out than this is almost certainly something else (a start date, a fiscal

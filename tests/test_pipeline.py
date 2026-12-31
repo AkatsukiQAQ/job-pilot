@@ -18,6 +18,7 @@ from jobpilot.domain import (
     CampaignCreate,
     CampaignKind,
     CompanyCreate,
+    Direction,
     EmailCategory,
     EmailMessage,
     EmailMessageCreate,
@@ -175,7 +176,10 @@ def test_a_verified_vendor_template_never_becomes_newsletter(conn: sqlite3.Conne
         list_unsubscribe=True,
     )
     create, _ = pipeline.classify_message(rs, store(conn, record))
-    assert create.category != EmailCategory.NEWSLETTER
+    # It is `other` -- nothing could be read -- but not a confident `other`: the vendor was
+    # recognised, so it is a failure to read and goes to a human (review_reason=unreadable).
+    assert create.needs_review is True
+    assert create.review_reason is ReviewReason.UNREADABLE
 
 
 def test_bulk_mail_from_an_unknown_sender_is_newsletter(conn: sqlite3.Connection, rs) -> None:
@@ -188,7 +192,7 @@ def test_bulk_mail_from_an_unknown_sender_is_newsletter(conn: sqlite3.Connection
         list_unsubscribe=True,
     )
     create, _ = pipeline.classify_message(rs, store(conn, record))
-    assert create.category == EmailCategory.NEWSLETTER
+    assert create.category == EmailCategory.OTHER
     assert create.is_job_related is False
 
 
@@ -253,7 +257,7 @@ def test_ambiguous_result_notice_waits_for_a_human(conn: sqlite3.Connection, rs)
         language="ja",
     )
     create, _ = pipeline.classify_message(rs, store(conn, record), review_threshold=0.7)
-    assert create.category == EmailCategory.RESULT_NOTICE
+    assert create.category == EmailCategory.RESULT
     assert create.confidence < 0.7
 
 
@@ -557,7 +561,7 @@ def test_a_notice_that_only_points_at_the_portal_still_becomes_a_to_do(
         language="ja",
     )
     result = run(conn, rs, campaign, record)
-    assert result.category == EmailCategory.PORTAL_UPDATE
+    assert result.category == EmailCategory.PORTAL
     assert result.application_id is not None
     events = EventRepo(conn).list_for(result.application_id)
     assert EventType.PORTAL_CHECK_REQUIRED in [e.event_type for e in events]
@@ -664,8 +668,9 @@ def test_a_seminar_invitation_opens_nothing(
 ) -> None:
     """Being on a company's event mailing list is not being in its selection process.
 
-    This is where "アクセンチュア 前橋オフィス" came from: two 会社説明会 invitations were enough
-    to put a branch office on the board as if it were an application.
+    This is where "Acme 前橋オフィス" came from: two 会社説明会 invitations were enough to put a
+    branch office on the board as if it were an application. A seminar is `other` and stays
+    `other`, whether or not a process exists (decision D50).
     """
     known()  # the company is known; nothing is on the board for it
     seminar = make_record(
@@ -677,17 +682,18 @@ def test_a_seminar_invitation_opens_nothing(
         language="ja",
     )
     result = run(conn, rs, campaign, seminar)
-    assert result.category == EmailCategory.EVENT
+    assert result.category == EmailCategory.OTHER
     assert counts(conn) == (0, 0)
     # Not even a question for the user: there is nothing to decide about a mailing list.
     assert result.needs_review is False
     assert ClassificationRepo(conn).count_needs_review() == 0
 
-    # Once the user has this company on the board, the same invitation is worth a timeline entry.
-    application = tracked()
+    # Nor once the company is on the board: a briefing moves no step of the process, so under the
+    # six-category model it stays `other` and stays off the timeline (user decision, 0004).
+    tracked()
     again = run(conn, rs, campaign, make_record("event2", **_same_as(seminar)))
-    assert again.application_id == application.application_id
-    assert again.created_event is True
+    assert again.application_id is None
+    assert again.created_event is False
 
 
 def _same_as(record) -> dict:
@@ -785,7 +791,7 @@ def test_the_snippet_is_read_when_no_body_was_fetched(
     )
     assert record.raw_format == "metadata"
     result = run(conn, rs, campaign, record)
-    assert result.category == EmailCategory.APPLICATION_ACK
+    assert result.category == EmailCategory.APPLIED
 
 
 def test_a_name_in_the_subject_reaches_the_queue_without_its_legal_form(
@@ -810,13 +816,41 @@ def test_a_name_in_the_subject_reaches_the_queue_without_its_legal_form(
     assert all("株式会社" not in (c.get("name") or "") for c in row.candidates or [])
 
 
-def test_mail_the_user_sent_is_ignored(conn: sqlite3.Connection, rs, campaign) -> None:
-    """A courtesy with no job-related wording stays out of everything, as it always has."""
+def test_a_reply_is_placed_by_the_subject_it_quotes(conn: sqlite3.Connection, rs, campaign) -> None:
+    """The user's "understood" carries no wording of its own; the quoted subject carries all of it.
+
+    Scoring that subject with the phrases written for the user's side finds nothing -- it is the
+    company's sentence, quoted back -- which is how 91 of 95 sent messages came to be filed as
+    unrelated. It is read as theirs now, but only to say which process this belongs to.
+    """
     record = make_record(
         "sent1",
         from_addr="me@example.com",
         from_name="Me",
         subject="Re: 一次面接のご案内",
+        body="承知いたしました。",
+        labels=("SENT",),
+    )
+    result = run(conn, rs, campaign, record)
+    assert result.category == EmailCategory.INTERVIEW
+    # Placed, not acted on: a reply never moves a step, and nothing is written without a human.
+    assert counts(conn) == (0, 0)
+    assert result.needs_review is True
+    row = ClassificationRepo(conn).get(result.msg_id)
+    assert row is not None
+    assert row.direction is Direction.OUTBOUND
+    assert (row.mail_state, row.outcome, row.event_type) == (None, None, None)
+
+
+def test_a_courtesy_about_nothing_stays_out_of_everything(
+    conn: sqlite3.Connection, rs, campaign
+) -> None:
+    """No job-related wording on either side: a mail to oneself, a receipt, a note to a friend."""
+    record = make_record(
+        "sent2",
+        from_addr="me@example.com",
+        from_name="Me",
+        subject="Re: 来週のランチ",
         body="承知いたしました。",
         labels=("SENT",),
     )
@@ -856,7 +890,7 @@ def test_the_users_own_reply_lands_on_the_thread_it_continues(
     result = run(conn, rs, campaign, reply)
 
     assert result.application_id == application.application_id
-    assert result.category == EmailCategory.ASSESSMENT_INVITE
+    assert result.category == EmailCategory.TASK
     event = conn.execute(
         "SELECT event_type, summary FROM application_event WHERE event_id = ?", (result.event_id,)
     ).fetchone()
@@ -884,7 +918,7 @@ def test_a_reply_to_a_known_company_attaches_without_the_thread(
     )
     result = run(conn, rs, campaign, reply)
     assert result.application_id == application.application_id
-    assert result.category == EmailCategory.SCHEDULING_REQUEST
+    assert result.category == EmailCategory.INTERVIEW
 
 
 def test_a_reply_to_an_ats_never_teaches_the_platform_as_an_employer(
@@ -1089,3 +1123,19 @@ def test_a_calendar_invitation_keeps_the_organisers_domain(conn: sqlite3.Connect
     message = store(conn, record)
     create, result = pipeline.classify_message(rs, message)
     assert pipeline._employer_domain(rs, message, create, result) == "nimbus.example"
+
+
+def test_a_relayed_deadline_survives_its_unsubscribe_footer(conn: sqlite3.Connection, rs) -> None:
+    """Job boards relay a company's own deadline as list mail; the gate used to bin all of it."""
+    record = make_record(
+        "relay1",
+        from_addr="info@relay-board.example",
+        from_name="Relay Board",
+        subject="＜Acme＞エントリーシート締切【6/25(木)AM10:00】前日です！",
+        body="エントリーシートの提出期限が迫っています。配信停止はこちら。",
+        list_unsubscribe=True,
+        language="ja",
+    )
+    create, _ = pipeline.classify_message(rs, store(conn, record))
+    assert create.category is EmailCategory.TASK
+    assert create.is_job_related is True

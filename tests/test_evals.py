@@ -117,8 +117,8 @@ def test_the_probe_finds_the_mail_the_rules_filed_as_nothing(conn, rs, mailbox) 
         category = row.prior.category
         assert category is None or EmailCategory(category) in {
             EmailCategory.OTHER,
-            EmailCategory.NEWSLETTER,
-            EmailCategory.SYSTEM,
+            EmailCategory.OTHER,
+            EmailCategory.OTHER,
         }
 
 
@@ -150,7 +150,7 @@ def _pool(eval_dir: Path, rows: list[tuple[str, int, Pool]]) -> None:
                 account_id=1,
                 pool=pool,
                 prior=Prior(category="other", confidence=0.9, method="llm"),
-                proposal=Proposal(category="rejection", confidence=0.8, company="Acme"),
+                proposal=Proposal(category="result", confidence=0.8, company="Acme"),
             )
             for gmail_id, msg_id, pool in rows
         ],
@@ -173,15 +173,15 @@ def test_a_session_appends_one_line_per_verdict(conn, mailbox, eval_dir, quiet) 
         conn,
         eval_dir,
         console=quiet,
-        getkey=Keys("\r", label_mod.BY_CATEGORY[EmailCategory.NEWSLETTER]),
+        getkey=Keys("\r", label_mod.BY_CATEGORY[EmailCategory.OTHER]),
     )
     assert result.labelled == 2
     labels = dataset.load_labels(eval_dir)
     assert labels["en1"].label is not None
-    assert labels["en1"].label.category is EmailCategory.REJECTION  # accepted the proposal
+    assert labels["en1"].label.category is EmailCategory.RESULT  # accepted the proposal
     assert labels["en1"].label.source == "proposal"
     assert labels["en2"].label is not None
-    assert labels["en2"].label.category is EmailCategory.NEWSLETTER
+    assert labels["en2"].label.category is EmailCategory.OTHER
     assert labels["en2"].label.source == "manual"
 
 
@@ -257,12 +257,12 @@ def test_every_category_has_a_word_in_every_screen(eval_dir) -> None:
         screen = words.Words.load(lang)
         missing = [c.value for c in EmailCategory if c.value not in screen.categories]
         assert missing == [], (lang, missing)
-        assert screen.named(EmailCategory.REJECTION).endswith("(rejection)")
+        assert screen.named(EmailCategory.PORTAL).endswith("(portal)")
 
 
 def test_an_unknown_language_falls_back_rather_than_crashing() -> None:
     screen = words.Words.load("klingon")
-    assert screen.category(EmailCategory.REJECTION) == "rejected"  # the English file
+    assert screen.category(EmailCategory.PORTAL) == "check the portal"  # the English file
     assert screen.text("current") == "system says"
 
 
@@ -293,9 +293,9 @@ def _labelled(category: EmailCategory, n: int, pool: Pool = "random") -> list[Po
 
 
 def test_both_halves_get_the_scarce_categories(eval_dir) -> None:
-    rows = _labelled(EmailCategory.OTHER, 20) + _labelled(EmailCategory.REJECTION, 4)
+    rows = _labelled(EmailCategory.OTHER, 20) + _labelled(EmailCategory.RESULT, 4)
     split = dataset.assign_splits(rows, seed=1)
-    rejections = [r for r in split if r.label and r.label.category is EmailCategory.REJECTION]
+    rejections = [r for r in split if r.label and r.label.category is EmailCategory.RESULT]
     assert sum(r.split == "test" for r in rejections) == 2
     assert sum(r.split == "dev" for r in rejections) == 2
 
@@ -353,7 +353,7 @@ def test_a_run_cannot_write_to_the_database(conn, rs, mailbox, settings: Setting
             msg_id=msg_id,
             account_id=1,
             pool="random",
-            label=Label(category=EmailCategory.REJECTION),
+            label=Label(category=EmailCategory.RESULT),
         )
         for i, msg_id in enumerate(mailbox[:5], start=1)
     ]
@@ -374,12 +374,12 @@ def test_a_replayed_row_carries_both_answers(conn, rs, mailbox) -> None:
             account_id=1,
             pool="stratified",
             split="dev",
-            label=Label(category=EmailCategory.REJECTION),
+            label=Label(category=EmailCategory.RESULT),
         )
     ]
     results = run_mod.replay(conn, rs, rows, config=run_mod.RunConfig(backend="rules"))
-    assert results[0].truth is EmailCategory.REJECTION
-    assert results[0].predicted is EmailCategory.REJECTION
+    assert results[0].truth is EmailCategory.RESULT
+    assert results[0].predicted is EmailCategory.RESULT
     assert results[0].asked is False  # no backend was injected
     assert results[0].split == "dev"
 
@@ -411,9 +411,9 @@ def _run_row(truth: str, predicted: str, **kwargs: Any) -> RunRow:
 
 def test_the_three_readings_count_what_they_say() -> None:
     rows = [
-        _run_row("rejection", "rejection"),  # strict hit
-        _run_row("interview_confirmed", "scheduling_request"),  # same group, wrong category
-        _run_row("rejection", "other"),  # lost a process
+        _run_row("result", "result"),  # strict hit
+        _run_row("interview", "task"),  # same group, wrong category
+        _run_row("result", "other"),  # lost a process
         _run_row("other", "other"),  # strict hit
     ]
     report = score.score(rows)
@@ -426,16 +426,16 @@ def test_the_three_readings_count_what_they_say() -> None:
 
 
 def test_a_false_alarm_rate_needs_the_random_slice() -> None:
-    biased = [_run_row("other", "rejection", pool="probe")]
+    biased = [_run_row("other", "result", pool="probe")]
     assert score.score(biased).false_alarm is None
-    honest = [_run_row("other", "rejection"), _run_row("newsletter", "newsletter")]
+    honest = [_run_row("other", "result"), _run_row("other", "other")]
     assert score.score(honest).false_alarm == pytest.approx(0.5)
 
 
 def test_the_queue_table_counts_the_errors_nobody_sees() -> None:
     rows = [
-        _run_row("rejection", "other", needs_review=False),  # wrong and silent
-        _run_row("rejection", "other", needs_review=True, gmail_id="2"),  # wrong but queued
+        _run_row("result", "other", needs_review=False),  # wrong and silent
+        _run_row("result", "other", needs_review=True, gmail_id="2"),  # wrong but queued
         _run_row("other", "other", needs_review=True, gmail_id="3"),  # queued for nothing
     ]
     queue = score.score(rows).queue
@@ -447,8 +447,8 @@ def test_the_queue_table_counts_the_errors_nobody_sees() -> None:
 
 
 def test_calibration_says_what_a_confidence_is_worth() -> None:
-    rows = [_run_row("rejection", "rejection", gmail_id=str(i)) for i in range(5)]
-    rows += [_run_row("rejection", "other", gmail_id=f"x{i}") for i in range(5)]
+    rows = [_run_row("result", "result", gmail_id=str(i)) for i in range(5)]
+    rows += [_run_row("result", "other", gmail_id=f"x{i}") for i in range(5)]
     report = score.score(rows)
     bucket = next(b for b in report.calibration if b.low == 0.9)
     assert bucket.n == 10
@@ -458,8 +458,8 @@ def test_calibration_says_what_a_confidence_is_worth() -> None:
 
 
 def test_a_report_can_be_rendered_and_compared() -> None:
-    old = [_run_row("rejection", "other")]
-    new = [_run_row("rejection", "rejection")]
+    old = [_run_row("result", "other")]
+    new = [_run_row("result", "result")]
     text = score.render(score.score(new), title="t", baseline=score.score(old))
     assert "grouped hit" in text and "queue" in text
     assert score.changes(new, old) == [] or "fixed" in score.changes(new, old)[0]
@@ -475,7 +475,14 @@ def test_the_prelabeller_sends_only_the_whitelist(monkeypatch) -> None:
         sent["url"] = url
         sent["payload"] = payload
         sent["host"] = allowed_host
-        return {"content": [{"type": "text", "text": '{"stage": "rejection", "confidence": 0.9}'}]}
+        return {
+            "content": [
+                {
+                    "type": "text",
+                    "text": '{"category": "result", "outcome": "fail", "confidence": 0.9}',
+                }
+            ]
+        }
 
     monkeypatch.setattr(prelabel, "post_json", fake_post)
     request = TriageRequest(
@@ -487,7 +494,7 @@ def test_the_prelabeller_sends_only_the_whitelist(monkeypatch) -> None:
     )
     answer = prelabel.propose("anthropic:claude-opus-5-5", request, api_key="k")
     assert answer.proposal is not None
-    assert answer.proposal.category == "rejection"
+    assert answer.proposal.category == "result"
     content = sent["payload"]["messages"][0]["content"]
     assert "scrubbed subject" in content
     assert "acme.example" in content

@@ -3,24 +3,12 @@ version: 1
 # literals (tests/test_regions.py::test_core_code_has_no_cjk_literals); the category wording is
 # the same as the web UI's zh dictionary so one name means one thing everywhere.
 categories:
-  application_ack: 报名已受理
-  viewed: 简历被查看
-  screening_pass: 书类通过
-  assessment_invite: 笔试或课题
-  scheduling_request: 日程调整
-  interview_confirmed: 面试已确定
-  result_notice: 选考结果通知
-  offer: Offer
-  offer_docs: 入职手续
-  rejection: 落选
-  withdrawal_ack: 辞退已受理
-  portal_update: 门户待查看
-  reminder: 提醒
-  event: 说明会活动
-  outreach: 主动联系
-  newsletter: 群发邮件
-  system: 系统通知
-  other: 其他
+  applied: 投递已受理
+  interview: 面试
+  task: 要提交的东西
+  result: 结果通知
+  portal: 去主页看
+  other: 与选考无关
 screen:
   date: 时间
   sender: 发件

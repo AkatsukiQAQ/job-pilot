@@ -45,9 +45,10 @@ from jobpilot.domain import (
     EventSource,
     EventType,
     MatchedBy,
+    StepKind,
 )
 from jobpilot.secrets import SecretStore
-from jobpilot.services import resolve, status
+from jobpilot.services import resolve, status, steps
 from jobpilot.services.pipeline import matching_applications
 from jobpilot.settings import Settings
 from jobpilot.store.repo import (
@@ -437,6 +438,16 @@ def _write_timeline_entry(
     )
     application = ApplicationRepo(conn).get(application_id)
     if application is not None:
+        # The ledger has the entry; the step is what the board reads. The calendar is the one
+        # source that reliably knows *when*, so it is also what gives a step its time.
+        steps.calendar_meeting(
+            conn,
+            application_id=application_id,
+            kind=_meeting_kind(rs, record.title),
+            starts_at=record.starts_at,
+            tz=rs.default_tz,
+            source=SOURCE,
+        )
         status.recompute(conn, application_id, source=SOURCE)
     return event.event_id
 
@@ -466,6 +477,19 @@ def _meeting_type(rs: RuleSet, title: str) -> EventType | None:
     override = result.event_type(best[0])
     found = EventType(override) if override else CATEGORY_DEFAULT_EVENT[EmailCategory(best[0])]
     return found if found in MEETING_EVENTS else None
+
+
+def _meeting_kind(rs: RuleSet, title: str) -> StepKind | None:
+    """Which kind of round a title names -- technical, casual, final -- when it names one."""
+    result = phrases.score(rs.phrases, title=title)
+    best = result.best()
+    if best is None:
+        return None
+    value = result.step_kind(best[0])
+    try:
+        return StepKind(value) if value else None
+    except ValueError:
+        return None
 
 
 def _employer_domain(address: str | None, own: frozenset[str]) -> str | None:

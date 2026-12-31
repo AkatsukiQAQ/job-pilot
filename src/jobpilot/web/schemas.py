@@ -14,6 +14,7 @@ from jobpilot.domain import (
     EventSource,
     EventType,
     Origin,
+    Outcome,
     Track,
 )
 
@@ -331,6 +332,9 @@ class ReviewItemOut(BaseModel):
     from_domain: str | None
     received_at: str
     category: str
+    outcome: str | None = None
+    mail_state: str | None = None
+    step_kind: str | None = None
     confidence: float
     company: str | None
     stage: str | None
@@ -351,3 +355,6 @@ class VerdictIn(BaseModel):
     # What the message actually is, when the rules read it wrong. Only a correction may carry
     # it: accepting means the guess was right, so there would be nothing to replace.
     category: EmailCategory | None = None
+    # How a `result` came out. Under the six categories a rejection and an offer are both
+    # `result`, so a correction to one of them is not complete without this.
+    outcome: Outcome | None = None

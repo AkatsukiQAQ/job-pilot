@@ -113,7 +113,7 @@ def test_queue_returns_the_row_the_page_needs(
     item = body[0]
     assert item["account_email"] == "me@example.com"
     assert item["from_domain"] == "snar.jp"
-    assert item["category"] == "interview_confirmed"
+    assert item["category"] == "interview"
     assert item["confidence"] < 0.7
     assert item["subject"]
     assert item["received_at"]
@@ -127,8 +127,8 @@ def test_queue_filters(
     add_application(db, seeded, "Acme")
     queue_one(db, settings, seeded)
     assert client.get("/api/review", params={"account_id": 999}).json() == []
-    assert client.get("/api/review", params={"category": "offer"}).json() == []
-    assert client.get("/api/review", params={"category": "interview_confirmed"}).json()
+    assert client.get("/api/review", params={"category": "result"}).json() == []
+    assert client.get("/api/review", params={"category": "interview"}).json()
 
 
 # ---------------------------------------------------------------------------- verdicts
@@ -167,7 +167,12 @@ def test_correct_can_send_the_right_reading_with_the_target(
     msg_id = queue_one(db, settings, seeded)
     r = client.post(
         f"/api/review/{msg_id}",
-        json={"verdict": "correct", "application_id": target, "category": "rejection"},
+        json={
+            "verdict": "correct",
+            "application_id": target,
+            "category": "result",
+            "outcome": "fail",
+        },
     )
     assert r.status_code == 200
     detail = client.get(f"/api/applications/{target}").json()
@@ -180,14 +185,14 @@ def test_correcting_to_a_newsletter_needs_no_target(
 ) -> None:
     add_application(db, seeded, "Acme")
     msg_id = queue_one(db, settings, seeded)
-    r = client.post(f"/api/review/{msg_id}", json={"verdict": "correct", "category": "newsletter"})
+    r = client.post(f"/api/review/{msg_id}", json={"verdict": "correct", "category": "other"})
     assert r.status_code == 200
     assert r.json() == {"count": 0}
 
 
 def test_meta_lists_every_category_the_queue_may_be_corrected_to(client: TestClient) -> None:
     categories = client.get("/api/meta").json()["categories"]
-    assert "rejection" in categories and "newsletter" in categories
+    assert set(categories) == {"applied", "interview", "task", "result", "portal", "other"}
     assert len(categories) == len(set(categories))
 
 

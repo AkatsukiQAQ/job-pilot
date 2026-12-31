@@ -95,7 +95,7 @@ def corpus() -> list[Case]:
                 subject="Thank you for applying to Acme",
                 body="Thanks for applying. We have received your application and will be in touch.",
             ),
-            EmailCategory.APPLICATION_ACK,
+            EmailCategory.APPLIED,
             EventType.ACK,
         ),
         Case(
@@ -110,7 +110,7 @@ def corpus() -> list[Case]:
                     " at this time. We wish you the best."
                 ),
             ),
-            EmailCategory.REJECTION,
+            EmailCategory.RESULT,
             EventType.REJECTION,
         ),
         Case(
@@ -123,7 +123,7 @@ def corpus() -> list[Case]:
                 body="Your interview is scheduled for next week. Join here https://zoom.us/j/9876",
                 urls=["https://zoom.us/j/9876"],
             ),
-            EmailCategory.INTERVIEW_CONFIRMED,
+            EmailCategory.INTERVIEW,
             EventType.INTERVIEW,
             tags=("meeting_url",),
         ),
@@ -137,7 +137,7 @@ def corpus() -> list[Case]:
                 body="Please select a time that works for you using the link below.",
                 urls=["https://app.ashbyhq.com/scheduling/abc"],
             ),
-            EmailCategory.SCHEDULING_REQUEST,
+            EmailCategory.INTERVIEW,
             EventType.SCHEDULING,
         ),
         Case(
@@ -150,7 +150,7 @@ def corpus() -> list[Case]:
                 body="You have been invited to complete an online assessment. Deadline: 2026/09/20.",
                 urls=["https://www.hackerrank.com/tests/abc"],
             ),
-            EmailCategory.ASSESSMENT_INVITE,
+            EmailCategory.TASK,
             EventType.ASSESSMENT,
             tags=("deadline",),
         ),
@@ -163,7 +163,7 @@ def corpus() -> list[Case]:
                 subject="Your offer from Nimbus Labs",
                 body="We are pleased to offer you the position. The offer letter is attached.",
             ),
-            EmailCategory.OFFER,
+            EmailCategory.RESULT,
             EventType.OFFER,
         ),
         Case(
@@ -176,7 +176,7 @@ def corpus() -> list[Case]:
                 body="New jobs for you this week. Unsubscribe here.",
                 list_unsubscribe=True,
             ),
-            EmailCategory.NEWSLETTER,
+            EmailCategory.OTHER,
             None,
         ),
         # ---------------------------------------------------------------- Japanese
@@ -190,7 +190,7 @@ def corpus() -> list[Case]:
                 body="エントリーを受け付けました。書類選考の上、追ってご連絡いたします。",
                 language="ja",
             ),
-            EmailCategory.APPLICATION_ACK,
+            EmailCategory.APPLIED,
             EventType.ENTRY,
         ),
         Case(
@@ -206,7 +206,7 @@ def corpus() -> list[Case]:
                 ),
                 language="ja",
             ),
-            EmailCategory.REJECTION,
+            EmailCategory.RESULT,
             EventType.REJECTION,
         ),
         Case(
@@ -219,7 +219,7 @@ def corpus() -> list[Case]:
                 body="書類選考を通過されました。次回選考のご案内をお送りします。",
                 language="ja",
             ),
-            EmailCategory.SCREENING_PASS,
+            EmailCategory.RESULT,
             EventType.PASS,
         ),
         Case(
@@ -232,7 +232,7 @@ def corpus() -> list[Case]:
                 body="日時: 9月20日 14:00 より。接続先URLは前日までにお送りします。",
                 language="ja",
             ),
-            EmailCategory.INTERVIEW_CONFIRMED,
+            EmailCategory.INTERVIEW,
             EventType.INTERVIEW,
             tags=("link_pending",),
         ),
@@ -246,7 +246,7 @@ def corpus() -> list[Case]:
                 body="最終面接の日程が確定しました。",
                 language="ja",
             ),
-            EmailCategory.INTERVIEW_CONFIRMED,
+            EmailCategory.INTERVIEW,
             EventType.FINAL_INTERVIEW,
         ),
         Case(
@@ -260,7 +260,7 @@ def corpus() -> list[Case]:
                 urls=["https://web1.e-exams.jp/abc"],
                 language="ja",
             ),
-            EmailCategory.ASSESSMENT_INVITE,
+            EmailCategory.TASK,
             EventType.WEB_TEST,
             tags=("deadline",),
         ),
@@ -274,7 +274,7 @@ def corpus() -> list[Case]:
                 body="下記候補日よりご都合のよい日時をお知らせください。",
                 language="ja",
             ),
-            EmailCategory.SCHEDULING_REQUEST,
+            EmailCategory.INTERVIEW,
             EventType.SCHEDULING,
         ),
         Case(
@@ -287,7 +287,7 @@ def corpus() -> list[Case]:
                 body="このたび内々定をお出しすることになりました。",
                 language="ja",
             ),
-            EmailCategory.OFFER,
+            EmailCategory.RESULT,
             EventType.OFFER_INFORMAL,
         ),
         Case(
@@ -300,7 +300,7 @@ def corpus() -> list[Case]:
                 body="内定承諾書を 10月5日 必着でご返送ください。",
                 language="ja",
             ),
-            EmailCategory.OFFER_DOCS,
+            EmailCategory.RESULT,
             EventType.OFFER,
             tags=("deadline",),
         ),
@@ -315,7 +315,7 @@ def corpus() -> list[Case]:
                 urls=["https://acme.snar.jp/mypage"],
                 language="ja",
             ),
-            EmailCategory.PORTAL_UPDATE,
+            EmailCategory.PORTAL,
             EventType.PORTAL_CHECK_REQUIRED,
         ),
         Case(
@@ -328,7 +328,7 @@ def corpus() -> list[Case]:
                 body="選考辞退のご連絡を承りました。",
                 language="ja",
             ),
-            EmailCategory.WITHDRAWAL_ACK,
+            EmailCategory.RESULT,
             EventType.WITHDRAWN,
         ),
         Case(
@@ -341,8 +341,8 @@ def corpus() -> list[Case]:
                 body="会社説明会を開催します。",
                 language="ja",
             ),
-            EmailCategory.EVENT,
-            EventType.NOTE,
+            EmailCategory.OTHER,
+            None,
         ),
         Case(
             "ja_relay_scout",
@@ -355,8 +355,8 @@ def corpus() -> list[Case]:
                 list_unsubscribe=True,
                 language="ja",
             ),
-            EmailCategory.OUTREACH,
-            EventType.NOTE,
+            EmailCategory.OTHER,
+            None,
             company="Nimbus Labs",
             tags=("relay",),
         ),
@@ -371,7 +371,7 @@ def corpus() -> list[Case]:
                 body="我们已收到您的简历，会尽快与您联系。",
                 language="zh",
             ),
-            EmailCategory.APPLICATION_ACK,
+            EmailCategory.APPLIED,
             EventType.ACK,
         ),
         Case(
@@ -384,7 +384,7 @@ def corpus() -> list[Case]:
                 body="邀请您参加面试，请查收。",
                 language="zh",
             ),
-            EmailCategory.INTERVIEW_CONFIRMED,
+            EmailCategory.INTERVIEW,
             EventType.INTERVIEW,
         ),
         Case(
@@ -397,7 +397,7 @@ def corpus() -> list[Case]:
                 body="很遗憾，您的经历与该岗位暂不合适。",
                 language="zh",
             ),
-            EmailCategory.REJECTION,
+            EmailCategory.RESULT,
             EventType.REJECTION,
         ),
         Case(
@@ -410,7 +410,7 @@ def corpus() -> list[Case]:
                 body="恭喜您通过面试，现发出录用通知。",
                 language="zh",
             ),
-            EmailCategory.OFFER,
+            EmailCategory.RESULT,
             EventType.OFFER,
         ),
         # ---------------------------------------------------------------- things to ignore
@@ -437,7 +437,7 @@ def corpus() -> list[Case]:
                 subject="Your Zoom account",
                 body="Your account settings changed.",
             ),
-            EmailCategory.SYSTEM,
+            EmailCategory.OTHER,
             None,
         ),
     ]

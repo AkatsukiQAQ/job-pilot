@@ -23,6 +23,8 @@ MATCH_CAP = 3
 BODY_SCAN_CHARS = 20_000
 
 CATEGORY_VALUES: frozenset[str] = frozenset(c.value for c in EmailCategory)
+# Phrase fields that refine a category; each is scored on its own (see PhraseResult.details).
+DETAIL_FIELDS: tuple[str, ...] = ("step_kind", "mail_state", "outcome")
 
 # Helper categories consumed by the classifier and the extractor.
 PASS_MARKER = "pass_marker"
@@ -48,8 +50,15 @@ class PhraseResult:
 
     scores: dict[str, float] = field(default_factory=dict)
     helpers: dict[str, list[str]] = field(default_factory=dict)
+    # "result" and "result:fail" both: the category-level entry gates the category, the
+    # detail-level entry gates one reading of it (a rejection needs a core phrase; a pass does not).
     core_hit: set[str] = field(default_factory=set)
     top: dict[str, CompiledPhrase] = field(default_factory=dict)
+    # (category, field, value) -> score. Scored separately from the category because one category
+    # now holds readings that used to be rivals: a rejection and an offer are both `result`, and
+    # the closing courtesy of a Japanese offer letter matches half the rejection phrases. Summed
+    # into one number the two would vote for each other; kept apart, the stronger reading wins.
+    details: dict[tuple[str, str, str], float] = field(default_factory=dict)
 
     def best(self) -> tuple[str, float] | None:
         """Highest-scoring category, ties broken by name so the result is deterministic."""
@@ -62,8 +71,59 @@ class PhraseResult:
         return bool(self.helpers.get(helper))
 
     def event_type(self, category: str) -> str | None:
+        """The event the strongest phrase names, if its reading is the one that won.
+
+        A phrase announcing an informal offer may name offer_informal; but if the outcome that won is a
+        different one -- or the phrase's own reading was withdrawn -- it no longer gets a say.
+        """
         entry = self.top.get(category)
-        return entry.entry.event_type if entry else None
+        if entry is None:
+            return None
+        for name in DETAIL_FIELDS:
+            value = getattr(entry.entry, name)
+            if value and self.detail(category, name) != value:
+                return None
+        return entry.entry.event_type
+
+    def detail(self, category: str, field: str) -> str | None:
+        """The best-supported value of one detail field within a category, or None.
+
+        Read off the wording rather than the category because the category cannot carry it: a
+        casual chat and a final round are both ``interview``, and only the words say which.
+        """
+        candidates = {v: s for (c, f, v), s in self.details.items() if c == category and f == field}
+        if not candidates:
+            return None
+        return max(sorted(candidates), key=lambda v: candidates[v])
+
+    def step_kind(self, category: str) -> str | None:
+        return self.detail(category, "step_kind")
+
+    def mail_state(self, category: str) -> str | None:
+        return self.detail(category, "mail_state")
+
+    def outcome(self, category: str) -> str | None:
+        return self.detail(category, "outcome")
+
+    def drop_detail(self, category: str, field: str, value: str) -> None:
+        """Withdraw one reading, and its weight from the category it was propping up.
+
+        Used where a reading is only valid with corroboration -- a rejection without a core
+        phrase is the courtesy paragraph of an offer letter -- so its score must not keep the
+        category alive on its own either.
+        """
+        weight = self.details.pop((category, field, value), 0.0)
+        if not weight:
+            return
+        remaining = self.scores.get(category, 0.0) - weight
+        if remaining <= 1e-9:
+            self.scores.pop(category, None)
+            self.top.pop(category, None)
+            self.details = {k: s for k, s in self.details.items() if k[0] != category}
+        else:
+            # `top` stays: it is still the strongest phrase that fired and the rule credited with
+            # the category. event_type() checks it against the surviving reading before using it.
+            self.scores[category] = remaining
 
     def track_hint(self) -> str | None:
         for entry in self.top.values():
@@ -135,6 +195,14 @@ def score(
                 result.top[entry.category] = compiled
             if entry.core:
                 result.core_hit.add(entry.category)
+            for field in DETAIL_FIELDS:
+                value = getattr(entry, field)
+                if not value:
+                    continue
+                key = (entry.category, field, value)
+                result.details[key] = result.details.get(key, 0.0) + total
+                if entry.core:
+                    result.core_hit.add(f"{entry.category}:{value}")
         else:
             result.helpers.setdefault(entry.category, []).append(entry.phrase)
     return result
