@@ -5,7 +5,7 @@
 ---
 
 <p align="center">
-  <img src="assets/jobpilot_banner.png" alt="Jobpilot concept illustration" width="800">
+  <img src="assets/jobpilot_banner.png" alt="AcruX JobPilot concept illustration" width="800">
 </p>
 
 ---
